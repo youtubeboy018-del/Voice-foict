@@ -9,6 +9,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,8 +33,11 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.SportsMma
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -52,25 +57,24 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.offset
 import coil.compose.AsyncImage
-import com.example.data.CharacterAnim
 import com.example.data.EngineTelemetry
 import com.example.data.GameMission
 import com.example.data.MobileControlSlot
 import com.example.data.ObjectCategory
 import com.example.data.SceneObject
 import com.example.engine.OpenWorldRenderer
-import java.io.File
-import kotlin.math.roundToInt
 import com.example.ui.theme.EngineAmber
 import com.example.ui.theme.EngineCyan
 import com.example.ui.theme.EngineEmerald
@@ -78,24 +82,30 @@ import com.example.ui.theme.EngineViolet
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.SlateHairline
 import com.example.ui.theme.SlatePanelGlass
+import java.io.File
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Live GTA-style top-left radar showing 5x5 streaming chunks, frustum view cone & mission markers. */
+/** Live overhead top-down radar showing chunks, Banks ($), Safe Houses (H), Police, Vehicles, GPS pin & tap-to-expand. */
 @Composable
 fun ChunkCullingMinimap(
     telemetry: EngineTelemetry,
     missions: List<GameMission>,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = SlatePanelGlass,
-        border = BorderStroke(1.dp, SlateHairline),
-        modifier = modifier.size(106.dp)
+        border = BorderStroke(1.2.dp, EngineCyan.copy(alpha = 0.65f)),
+        modifier = modifier
+            .size(96.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .testTag("minimap_radar")
     ) {
-        Box(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+        Box(modifier = Modifier.fillMaxSize().padding(5.dp)) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cells = 5
                 val cellW = size.width / cells
@@ -106,9 +116,9 @@ fun ChunkCullingMinimap(
                     val row = OpenWorldRenderer.GRID_HALF - chunk.cz
                     if (col in 0 until cells && row in 0 until cells) {
                         val color = when {
-                            chunk.visibleInFrustum -> EngineEmerald.copy(alpha = 0.42f)
-                            chunk.loaded -> EngineAmber.copy(alpha = 0.22f)
-                            else -> Color(0xFF1E293B).copy(alpha = 0.4f)
+                            chunk.visibleInFrustum -> EngineEmerald.copy(alpha = 0.34f)
+                            chunk.loaded -> EngineAmber.copy(alpha = 0.16f)
+                            else -> Color(0xFF1E293B).copy(alpha = 0.35f)
                         }
                         drawRect(
                             color = color,
@@ -118,51 +128,72 @@ fun ChunkCullingMinimap(
                     }
                 }
 
-                // Player position & frustum cone
                 val worldSpan = cells * OpenWorldRenderer.CHUNK_SIZE
-                val px = ((telemetry.playerX + worldSpan * 0.5f) / worldSpan).coerceIn(0f, 1f) * size.width
-                val py = ((worldSpan * 0.5f - telemetry.playerZ) / worldSpan).coerceIn(0f, 1f) * size.height
+                fun toPt(wx: Float, wz: Float): Offset = Offset(
+                    ((wx + worldSpan * 0.5f) / worldSpan).coerceIn(0f, 1f) * size.width,
+                    ((worldSpan * 0.5f - wz) / worldSpan).coerceIn(0f, 1f) * size.height
+                )
 
+                val pPt = toPt(telemetry.playerX, telemetry.playerZ)
+
+                // GPS target route line
+                val gx = telemetry.gpsTargetX
+                val gz = telemetry.gpsTargetZ
+                if (gx != null && gz != null) {
+                    val gPt = toPt(gx, gz)
+                    drawLine(Color(0xFFF472B6), pPt, gPt, strokeWidth = 2.5f)
+                    drawCircle(Color(0xFFF472B6), radius = 4.5f, center = gPt)
+                }
+
+                // Live overhead landmarks (Bank, House, Police, Vehicle)
+                for (e in telemetry.mapEntities) {
+                    val pt = toPt(e.x, e.z)
+                    when (e.kind) {
+                        "BANK" -> drawCircle(Color(0xFFFACC15), radius = 5.5f, center = pt)
+                        "HOUSE" -> drawCircle(EngineEmerald, radius = 4.5f, center = pt)
+                        "POLICE" -> drawCircle(Color(0xFFEF4444), radius = 4.0f, center = pt)
+                        "VEHICLE" -> drawCircle(EngineCyan, radius = 2.8f, center = pt)
+                    }
+                }
+
+                for (m in missions) {
+                    if (m.id in telemetry.completedMissionIds) continue
+                    drawCircle(EngineAmber, radius = 3.5f, center = toPt(m.startX.toFloat(), m.startZ.toFloat()))
+                }
+
+                // View frustum cone
                 val yawRad = Math.toRadians(telemetry.cameraYawDeg.toDouble()).toFloat()
                 val dirX = -sin(yawRad)
                 val dirY = cos(yawRad)
-                val coneLen = size.width * 0.36f
-                val spread = 0.52f
-                val leftAngle = yawRad - spread
-                val rightAngle = yawRad + spread
+                val coneLen = size.width * 0.30f
+                val spread = 0.50f
                 val path = Path().apply {
-                    moveTo(px, py)
-                    lineTo(px - sin(leftAngle) * coneLen, py + cos(leftAngle) * coneLen)
-                    lineTo(px + dirX * coneLen * 1.1f, py + dirY * coneLen * 1.1f)
-                    lineTo(px - sin(rightAngle) * coneLen, py + cos(rightAngle) * coneLen)
+                    moveTo(pPt.x, pPt.y)
+                    lineTo(pPt.x - sin(yawRad - spread) * coneLen, pPt.y + cos(yawRad - spread) * coneLen)
+                    lineTo(pPt.x + dirX * coneLen * 1.1f, pPt.y + dirY * coneLen * 1.1f)
+                    lineTo(pPt.x - sin(yawRad + spread) * coneLen, pPt.y + cos(yawRad + spread) * coneLen)
                     close()
                 }
-                drawPath(path, color = EngineCyan.copy(alpha = 0.28f))
+                drawPath(path, color = EngineCyan.copy(alpha = 0.25f))
 
-                // Mission markers
-                for (m in missions) {
-                    val mx = ((m.startX.toFloat() + worldSpan * 0.5f) / worldSpan).coerceIn(0f, 1f) * size.width
-                    val my = ((worldSpan * 0.5f - m.startZ.toFloat()) / worldSpan).coerceIn(0f, 1f) * size.height
-                    drawCircle(EngineAmber, radius = 3.5f, center = Offset(mx, my))
-                }
-
-                drawCircle(Color.White, radius = 4f, center = Offset(px, py))
-                drawCircle(EngineCyan, radius = 2.4f, center = Offset(px, py))
+                drawCircle(Color.White, radius = 4.0f, center = pPt)
+                drawCircle(EngineCyan, radius = 2.2f, center = pPt)
             }
             Text(
-                text = "CULL ${telemetry.culledChunks}",
+                text = if (onClick != null) "MAP" else "CULL ${telemetry.culledChunks}",
                 style = MaterialTheme.typography.labelSmall,
-                color = EngineEmerald,
+                color = EngineCyan,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .background(ObsidianVoid.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .background(ObsidianVoid.copy(alpha = 0.78f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
             )
         }
     }
 }
 
-/** Right-side prominent AI Feature button rail requested by user for Auto-Rigging & Car Wheel Enhancement. */
+/** Right-side prominent AI Feature button rail in Editor mode only. */
 @Composable
 fun RightSideAiActionRail(
     selectedObject: SceneObject?,
@@ -211,7 +242,7 @@ fun RightSideAiActionRail(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Bones",
+                            text = if (showRigOverlay) "Hide Rig" else "Show Rig",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (showRigOverlay) EngineCyan else Color.White
                         )
@@ -229,7 +260,11 @@ fun RightSideAiActionRail(
                     onClick = { onAiEnhanceCar(selectedObject) }
                 )
             }
-            else -> {
+            selectedObject.categoryEnum != ObjectCategory.SPAWN &&
+                selectedObject.categoryEnum != ObjectCategory.BANK &&
+                selectedObject.categoryEnum != ObjectCategory.HOUSE &&
+                selectedObject.categoryEnum != ObjectCategory.WATER &&
+                selectedObject.categoryEnum != ObjectCategory.ROAD -> {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = SlatePanelGlass,
@@ -275,23 +310,23 @@ private fun AiActionButton(
         shadowElevation = 8.dp,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
         modifier = Modifier
-            .width(78.dp)
+            .width(82.dp)
             .clickable(enabled = !busy, onClick = onClick)
             .testTag(testTag)
     ) {
         Box(
             modifier = Modifier
                 .background(brush)
-                .padding(horizontal = 8.dp, vertical = 12.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (busy) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                         color = ObsidianVoid,
                         strokeWidth = 2.5.dp
                     )
@@ -300,7 +335,7 @@ private fun AiActionButton(
                         imageVector = icon,
                         contentDescription = title,
                         tint = ObsidianVoid,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Text(
@@ -322,10 +357,81 @@ private fun AiActionButton(
     }
 }
 
-/** Smooth virtual thumb joystick for mobile playtest movement & car steering. Supports custom uploaded knob image. */
+/**
+ * Wrapper that applies saved HUD offset & scale, and when [editMode] is true lets
+ * the user drag the element anywhere across the landscape screen.
+ */
+@Composable
+fun DraggableHudBox(
+    label: String,
+    offsetX: Float,
+    offsetY: Float,
+    scale: Float,
+    editMode: Boolean,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onDragDelta: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(
+                if (editMode) {
+                    Modifier
+                        .background(
+                            if (isSelected) EngineCyan.copy(alpha = 0.14f) else ObsidianVoid.copy(alpha = 0.25f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { onSelect() }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                onDragDelta(dragAmount.x, dragAmount.y)
+                            }
+                        }
+                        .clickable { onSelect() }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        content()
+        if (editMode) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isSelected) EngineCyan else EngineAmber,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-14).dp)
+            ) {
+                Text(
+                    text = "DRAG: $label (${"%.1f".format(scale)}x)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ObsidianVoid,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * True MULTI-TOUCH virtual thumb joystick.
+ * Tracks only the exact [down.id] pointer that touched inside the joystick circle,
+ * allowing simultaneous action button presses & camera drags with additional fingers.
+ */
 @Composable
 fun VirtualJoystick(
     customKnobImagePath: String? = null,
+    enabled: Boolean = true,
     onVectorChange: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -337,29 +443,49 @@ fun VirtualJoystick(
             .size(124.dp)
             .clip(CircleShape)
             .background(SlatePanelGlass.copy(alpha = 0.72f))
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragEnd = {
-                        knobOffset = Offset.Zero
-                        onVectorChange(0f, 0f)
-                    },
-                    onDragCancel = {
-                        knobOffset = Offset.Zero
-                        onVectorChange(0f, 0f)
+            .then(
+                if (enabled) {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val activeId = down.id
+                            val center = Offset(size.width / 2f, size.height / 2f)
+
+                            fun applyPosition(pos: Offset) {
+                                val delta = pos - center
+                                val len = hypot(delta.x, delta.y)
+                                knobOffset = if (len > maxRadiusPx) {
+                                    Offset(delta.x / len * maxRadiusPx, delta.y / len * maxRadiusPx)
+                                } else {
+                                    delta
+                                }
+                                onVectorChange(
+                                    (knobOffset.x / maxRadiusPx).coerceIn(-1f, 1f),
+                                    (-knobOffset.y / maxRadiusPx).coerceIn(-1f, 1f)
+                                )
+                            }
+
+                            applyPosition(down.position)
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val match = event.changes.firstOrNull { it.id == activeId }
+                                if (match == null || match.changedToUpIgnoreConsumed()) {
+                                    match?.consume()
+                                    break
+                                }
+                                if (match.positionChange() != Offset.Zero) {
+                                    match.consume()
+                                    applyPosition(match.position)
+                                }
+                            }
+                            knobOffset = Offset.Zero
+                            onVectorChange(0f, 0f)
+                        }
                     }
-                ) { change, dragAmount ->
-                    change.consume()
-                    val candidate = knobOffset + dragAmount
-                    val len = hypot(candidate.x, candidate.y)
-                    knobOffset = if (len > maxRadiusPx) {
-                        Offset(candidate.x / len * maxRadiusPx, candidate.y / len * maxRadiusPx)
-                    } else candidate
-                    onVectorChange(
-                        (knobOffset.x / maxRadiusPx).coerceIn(-1f, 1f),
-                        (-knobOffset.y / maxRadiusPx).coerceIn(-1f, 1f)
-                    )
-                }
-            }
+                } else Modifier
+            )
             .testTag("virtual_joystick"),
         contentAlignment = Alignment.Center
     ) {
@@ -391,13 +517,20 @@ fun VirtualJoystick(
     }
 }
 
-/** Playtest controls on the right: SMR Phone, Jump, Crouch/Sit, Look Up, Run, Enter/Exit Car, Nitro. */
+/**
+ * Playtest controls cluster tailored for Landscape Mobile gameplay.
+ * Supports true multi-touch simultaneous pressing via independent pointer targets.
+ */
 @Composable
 fun PlaytestActionCluster(
     telemetry: EngineTelemetry,
     customControlIcons: Map<String, String> = emptyMap(),
+    controlsEnabled: Boolean = true,
     onOpenPhone: () -> Unit,
     onJump: () -> Unit,
+    onPunch: () -> Unit,
+    onShoot: () -> Unit,
+    onBrakeChange: (Boolean) -> Unit,
     onToggleCrouch: () -> Unit,
     onToggleLookUp: () -> Unit,
     onToggleRun: () -> Unit,
@@ -409,7 +542,7 @@ fun PlaytestActionCluster(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         if (inCar) {
             Surface(
@@ -419,18 +552,20 @@ fun PlaytestActionCluster(
             ) {
                 Text(
                     text = "${telemetry.vehicleSpeedKmh} KM/H",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     color = EngineCyan,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             PlayBtn(
                 icon = Icons.Default.Smartphone,
                 label = "SMR",
                 tint = EngineCyan,
                 customImagePath = customControlIcons[MobileControlSlot.PHONE.key],
+                enabled = controlsEnabled,
                 onClick = onOpenPhone,
                 testTag = "play_smr_phone_btn"
             )
@@ -439,6 +574,7 @@ fun PlaytestActionCluster(
                 label = if (inCar) "EXIT" else "CAR",
                 tint = EngineAmber,
                 customImagePath = customControlIcons[MobileControlSlot.CAR.key],
+                enabled = controlsEnabled,
                 onClick = onToggleCar,
                 testTag = "play_car_btn"
             )
@@ -447,16 +583,49 @@ fun PlaytestActionCluster(
                 label = if (inCar) "NITRO" else "RUN",
                 tint = if (inCar) EngineViolet else EngineEmerald,
                 customImagePath = customControlIcons[MobileControlSlot.RUN.key],
+                enabled = controlsEnabled,
                 onClick = if (inCar) onToggleTurbo else onToggleRun,
                 testTag = "play_run_btn"
             )
+            if (inCar) {
+                HoldPlayBtn(
+                    icon = Icons.Default.PanTool,
+                    label = "BRAKE",
+                    tint = Color(0xFFEF4444),
+                    enabled = controlsEnabled,
+                    onHoldChange = onBrakeChange,
+                    testTag = "play_brake_btn"
+                )
+            } else {
+                PlayBtn(
+                    icon = Icons.Default.SportsMma,
+                    label = "PUNCH",
+                    tint = Color(0xFFF97316),
+                    customImagePath = customControlIcons[MobileControlSlot.PUNCH.key],
+                    enabled = controlsEnabled,
+                    onClick = onPunch,
+                    testTag = "play_punch_btn"
+                )
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (!inCar) {
+                PlayBtn(
+                    icon = Icons.Default.GpsFixed,
+                    label = "SHOOT",
+                    tint = Color(0xFFEF4444),
+                    customImagePath = customControlIcons[MobileControlSlot.SHOOT.key],
+                    enabled = controlsEnabled,
+                    onClick = onShoot,
+                    testTag = "play_shoot_btn"
+                )
+            }
             PlayBtn(
                 icon = Icons.Default.Visibility,
                 label = "UP",
                 tint = Color(0xFF94A3B8),
                 customImagePath = customControlIcons[MobileControlSlot.LOOKUP.key],
+                enabled = controlsEnabled,
                 onClick = onToggleLookUp,
                 testTag = "play_lookup_btn"
             )
@@ -465,6 +634,7 @@ fun PlaytestActionCluster(
                 label = "SIT",
                 tint = Color(0xFF94A3B8),
                 customImagePath = customControlIcons[MobileControlSlot.CROUCH.key],
+                enabled = controlsEnabled,
                 onClick = onToggleCrouch,
                 testTag = "play_crouch_btn"
             )
@@ -473,6 +643,7 @@ fun PlaytestActionCluster(
                 label = if (telemetry.isSwimming) "SWIM" else "JUMP",
                 tint = EngineCyan,
                 customImagePath = customControlIcons[MobileControlSlot.JUMP.key],
+                enabled = controlsEnabled,
                 onClick = onJump,
                 testTag = "play_jump_btn"
             )
@@ -486,16 +657,17 @@ private fun PlayBtn(
     label: String,
     tint: Color,
     customImagePath: String? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     testTag: String
 ) {
     Surface(
         shape = CircleShape,
         color = SlatePanelGlass,
-        border = BorderStroke(1.5.dp, tint.copy(alpha = 0.7f)),
+        border = BorderStroke(1.5.dp, tint.copy(alpha = 0.72f)),
         modifier = Modifier
-            .size(54.dp)
-            .clickable(onClick = onClick)
+            .size(50.dp)
+            .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag)
     ) {
         if (!customImagePath.isNullOrBlank()) {
@@ -523,9 +695,61 @@ private fun PlayBtn(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
-                Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
             }
+        }
+    }
+}
+
+@Composable
+private fun HoldPlayBtn(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    enabled: Boolean,
+    onHoldChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    var pressed by remember { mutableStateOf(false) }
+    Surface(
+        shape = CircleShape,
+        color = if (pressed) tint.copy(alpha = 0.35f) else SlatePanelGlass,
+        border = BorderStroke(1.5.dp, tint),
+        modifier = Modifier
+            .size(50.dp)
+            .then(
+                if (enabled) {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val activeId = down.id
+                            pressed = true
+                            onHoldChange(true)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val match = event.changes.firstOrNull { it.id == activeId }
+                                if (match == null || match.changedToUpIgnoreConsumed()) {
+                                    match?.consume()
+                                    break
+                                }
+                            }
+                            pressed = false
+                            onHoldChange(false)
+                        }
+                    }
+                } else Modifier
+            )
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
         }
     }
 }
@@ -553,14 +777,14 @@ fun MissionScreenBanner(
                 .clickable(onClick = onDismiss)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.Flag, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Flag, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = msg,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     color = Color.White
                 )
             }

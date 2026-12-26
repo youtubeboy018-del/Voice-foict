@@ -281,7 +281,7 @@ fun ProjectsScreen(
                                             color = Color.White
                                         )
                                         Text(
-                                            text = "Tap Create Project to launch your first open-world city with chunk streaming, AI auto-rigging, vehicles, and race missions.",
+                                            text = "Tap Create Project to launch a clean open grass world. Import your 3D city, place a Spawn Point, NPCs, Houses, and Missions.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = InkSecondary
                                         )
@@ -580,8 +580,8 @@ private fun CreateProjectDialog(
 ) {
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
-    var skyPhase by remember { mutableStateOf(SkyPhase.AFTERNOON) }
-    var includeStarterCity by remember { mutableStateOf(true) }
+    var skyPhase by remember { mutableStateOf(SkyPhase.DAY) }
+    val includeStarterCity = false
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -631,19 +631,16 @@ private fun CreateProjectDialog(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = EngineEmerald.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, EngineEmerald.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Starter City Template", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                        Text("Roads, towers, GT car, hero rig & race", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Clean Grass Open World", style = MaterialTheme.typography.labelMedium, color = EngineEmerald, fontWeight = FontWeight.Bold)
+                        Text("Starts blank with green grass only. Import your 3D city and place a Spawn Point before pressing PLAY.", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
                     }
-                    Switch(
-                        checked = includeStarterCity,
-                        onCheckedChange = { includeStarterCity = it }
-                    )
                 }
             }
         },

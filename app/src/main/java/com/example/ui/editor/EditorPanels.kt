@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RotateLeft
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Water
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -259,11 +261,19 @@ private fun ImportActionChip(
 @Composable
 fun InspectorDrawerPanel(
     obj: SceneObject?,
+    cameraX: Float,
+    cameraZ: Float,
     previewAnim: CharacterAnim,
     onPreviewAnim: (CharacterAnim) -> Unit,
+    onRename: (String) -> Unit,
     onNudge: (Float, Float, Float, Float, Float) -> Unit,
     onSetScale: (Double) -> Unit,
     onToggleWaterVolume: (Boolean) -> Unit,
+    onToggleNpcMode: (Boolean) -> Unit,
+    onAddNpcWaypointHere: () -> Unit,
+    onClearNpcWaypoints: () -> Unit,
+    onUpdateSafeHouse: (Boolean, Long, Float, Float, Float) -> Unit,
+    onUploadHouseImage: () -> Unit,
     onColorChange: (String) -> Unit,
     onToggleCollider: () -> Unit,
     onDuplicate: () -> Unit,
@@ -319,6 +329,89 @@ fun InspectorDrawerPanel(
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.testTag("inspector_delete_btn")) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        // Inline Object Rename Field
+        var nameInput by remember(obj.id, obj.name) { mutableStateOf(obj.name) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it.take(60) },
+                label = { Text("Object Name", style = MaterialTheme.typography.labelSmall) },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("inspector_rename_input")
+            )
+            Button(
+                onClick = { onRename(nameInput) },
+                colors = ButtonDefaults.buttonColors(containerColor = EngineCyan, contentColor = ObsidianVoid),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.testTag("inspector_rename_btn")
+            ) {
+                Text("Rename", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        // NPC Mode & Waypoint Routing for Characters and Vehicles
+        if (obj.categoryEnum == ObjectCategory.CHARACTER || obj.categoryEnum == ObjectCategory.VEHICLE || obj.vehicleConfirmed) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (obj.npcMode) EngineAmber.copy(alpha = 0.16f) else SlatePanelRaised,
+                border = BorderStroke(1.dp, if (obj.npcMode) EngineAmber else SlateHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Route, contentDescription = null, tint = EngineAmber, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text(
+                                    text = if (obj.categoryEnum == ObjectCategory.CHARACTER) "AI NPC Pedestrian Mode" else "AI NPC Traffic Car Mode",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "${obj.parsedNpcWaypoints.size} waypoint(s) • Stops for player automatically",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = obj.npcMode,
+                            onCheckedChange = onToggleNpcMode,
+                            modifier = Modifier.testTag("inspector_npc_toggle")
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onAddNpcWaypointHere,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, EngineCyan),
+                            modifier = Modifier.weight(1f).testTag("inspector_add_wp_btn")
+                        ) {
+                            Text("+ Waypoint Here (${"%.0f".format(cameraX)}, ${"%.0f".format(cameraZ)})", style = MaterialTheme.typography.labelSmall, color = EngineCyan, maxLines = 1)
+                        }
+                        if (obj.parsedNpcWaypoints.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onClearNpcWaypoints,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                            ) {
+                                Text("Clear", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -455,8 +548,105 @@ fun InspectorDrawerPanel(
             NudgeBtn(Icons.Default.ZoomIn, "+") { onNudge(0f, 0f, 0f, 0f, 0.25f) }
         }
 
+        // Safe House Builder (Turn ANY House/Building into a purchasable SMR Safe House!)
+        if (obj.categoryEnum != ObjectCategory.CHARACTER && obj.categoryEnum != ObjectCategory.VEHICLE && obj.categoryEnum != ObjectCategory.SPAWN && obj.categoryEnum != ObjectCategory.WATER && obj.categoryEnum != ObjectCategory.ROAD) {
+            var priceText by remember(obj.id, obj.housePrice) { mutableStateOf(obj.housePrice.toString()) }
+            var spawnX by remember(obj.id, obj.houseSpawnX) { mutableStateOf(obj.houseSpawnX.toFloat()) }
+            var spawnY by remember(obj.id, obj.houseSpawnY) { mutableStateOf(obj.houseSpawnY.toFloat()) }
+            var spawnZ by remember(obj.id, obj.houseSpawnZ) { mutableStateOf(obj.houseSpawnZ.toFloat()) }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (obj.actsAsSafeHouse) EngineEmerald.copy(alpha = 0.14f) else SlatePanelRaised,
+                border = BorderStroke(1.dp, if (obj.actsAsSafeHouse) EngineEmerald else SlateHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Home, contentDescription = null, tint = EngineEmerald, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text("Safe House (Buy in SMR Phone)", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                Text(
+                                    text = if (obj.houseOwned) "Status: OWNED" else "Price: $${obj.housePrice} • Spawn (${"%.0f".format(spawnX)}, ${"%.0f".format(spawnZ)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = obj.safeHouseEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSafeHouse(enabled, priceText.toLongOrNull() ?: obj.housePrice, spawnX, spawnY, spawnZ)
+                            },
+                            modifier = Modifier.testTag("inspector_safehouse_toggle")
+                        )
+                    }
+                    if (obj.actsAsSafeHouse) {
+                        val imgFile = obj.houseImagePath?.let { File(it) }?.takeIf { it.exists() }
+                        if (imgFile != null) {
+                            AsyncImage(
+                                model = imgFile,
+                                contentDescription = "Safe House Photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = priceText,
+                                onValueChange = { raw -> priceText = raw.filter { it.isDigit() }.take(8) },
+                                label = { Text("Price ($)", style = MaterialTheme.typography.labelSmall) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    onUpdateSafeHouse(true, priceText.toLongOrNull() ?: 10000L, spawnX, spawnY, spawnZ)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = EngineEmerald, contentColor = ObsidianVoid),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Save", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = onUploadHouseImage,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                border = BorderStroke(1.dp, EngineAmber),
+                                modifier = Modifier.weight(1f).testTag("inspector_house_photo_btn")
+                            ) {
+                                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = EngineAmber, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Gallery Photo", style = MaterialTheme.typography.labelSmall, color = EngineAmber)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    spawnX = cameraX
+                                    spawnY = 0f
+                                    spawnZ = cameraZ
+                                    onUpdateSafeHouse(true, priceText.toLongOrNull() ?: obj.housePrice, cameraX, 0f, cameraZ)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                border = BorderStroke(1.dp, EngineCyan),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Set Spawn Here", style = MaterialTheme.typography.labelSmall, color = EngineCyan)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Water Volume Toggle (turn ANY imported/placed model into swimmable water!)
-        if (obj.categoryEnum != ObjectCategory.CHARACTER && obj.categoryEnum != ObjectCategory.VEHICLE) {
+        if (obj.categoryEnum != ObjectCategory.CHARACTER && obj.categoryEnum != ObjectCategory.VEHICLE && obj.categoryEnum != ObjectCategory.SPAWN) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (obj.actsAsWater) Color(0xFF0EA5E9).copy(alpha = 0.20f) else SlatePanelRaised,
@@ -559,6 +749,9 @@ fun MissionsDrawerPanel(
     missions: List<GameMission>,
     playerX: Float,
     playerZ: Float,
+    isAiBusy: Boolean = false,
+    onAddBankRobberyPreset: () -> Unit = {},
+    onGenerateAiMission: (MissionPreset) -> Unit = {},
     onSaveMission: (String?, String, MissionPreset, Float, Float, String, String, List<MissionWaypoint>, Int, Int, Boolean) -> Unit,
     onDeleteMission: (String) -> Unit
 ) {
@@ -568,28 +761,50 @@ fun MissionsDrawerPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 260.dp)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .heightIn(max = 210.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("NO-CODE MISSIONS (${missions.size})", style = MaterialTheme.typography.labelLarge, color = EngineAmber)
+            Text("MISSIONS (${missions.size})", style = MaterialTheme.typography.labelLarge, color = EngineAmber)
+            Spacer(Modifier.width(4.dp))
+            Button(
+                onClick = onAddBankRobberyPreset,
+                colors = ButtonDefaults.buttonColors(containerColor = EngineEmerald, contentColor = ObsidianVoid),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.testTag("add_bank_robbery_btn")
+            ) {
+                Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Bank Robbery (+3D Bank)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = { onGenerateAiMission(MissionPreset.BANK_ROBBERY) },
+                enabled = !isAiBusy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                border = BorderStroke(1.dp, EngineViolet),
+                modifier = Modifier.testTag("generate_ai_mission_btn")
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = EngineViolet, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (isAiBusy) "Thinking..." else "AI Mission", style = MaterialTheme.typography.labelSmall, color = EngineViolet)
+            }
             Button(
                 onClick = {
                     editing = null
                     showEditor = true
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = EngineAmber, contentColor = ObsidianVoid),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.testTag("add_mission_btn")
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("New Preset", style = MaterialTheme.typography.labelSmall)
+                Text("Custom", style = MaterialTheme.typography.labelSmall)
             }
         }
 
@@ -777,15 +992,16 @@ private fun MissionEditorDialog(
 @Composable
 fun ControlsDrawerPanel(
     project: GameProject,
+    onOpenHudEditor: () -> Unit,
     onPickControlImage: (MobileControlSlot) -> Unit,
     onResetControlImage: (MobileControlSlot) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 270.dp)
+            .heightIn(max = 210.dp)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -797,24 +1013,18 @@ fun ControlsDrawerPanel(
                 Icon(Icons.Default.Gamepad, contentDescription = null, tint = EngineViolet, modifier = Modifier.size(18.dp))
                 Text("MOBILE CONTROLS & HUD", style = MaterialTheme.typography.labelLarge, color = EngineViolet)
             }
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = EngineEmerald.copy(alpha = 0.18f),
-                border = BorderStroke(1.dp, EngineEmerald.copy(alpha = 0.55f))
+            Button(
+                onClick = onOpenHudEditor,
+                colors = ButtonDefaults.buttonColors(containerColor = EngineCyan, contentColor = ObsidianVoid),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.testTag("open_hud_editor_btn")
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(Icons.Default.Smartphone, contentDescription = null, tint = EngineEmerald, modifier = Modifier.size(12.dp))
-                    Text("MOBILE ONLY", style = MaterialTheme.typography.labelSmall, color = EngineEmerald)
-                }
+                Text("Edit HUD Layout", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
         }
 
         Text(
-            text = "Replace Joystick, Jump, Car, Sit, Run, Look Up, or SMR Phone icons with your own images.",
+            text = "Drag & resize Joystick, Action Buttons & SMR Phone via \"Edit HUD Layout\", or replace icons below.",
             style = MaterialTheme.typography.labelSmall,
             color = InkSecondary
         )
@@ -896,7 +1106,9 @@ fun ControlsDrawerPanel(
 @Composable
 fun SkyAndGraphicsDrawerPanel(
     project: GameProject,
+    currentHour: Float,
     onSelectSkyPhase: (SkyPhase) -> Unit,
+    onSetTimeOfDay: (Float) -> Unit,
     onUploadCustomSky: (SkyPhase) -> Unit,
     onToggleAutoCycle: (Boolean) -> Unit,
     onSetQuality: (RenderQuality) -> Unit,
@@ -904,15 +1116,19 @@ fun SkyAndGraphicsDrawerPanel(
     onToggleColliders: (Boolean) -> Unit,
     onToggleCullingMap: (Boolean) -> Unit
 ) {
+    val hr = currentHour.toInt().coerceIn(0, 23)
+    val mn = ((currentHour - hr) * 60f).toInt().coerceIn(0, 59)
+    val clockLabel = "%02d:%02d".format(hr, mn)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 270.dp)
+            .heightIn(max = 210.dp)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("DAY / AFTERNOON / NIGHT SKYBOX", style = MaterialTheme.typography.labelLarge, color = EngineCyan)
+        Text("24-HOUR REALISTIC SKY CYCLE ($clockLabel)", style = MaterialTheme.typography.labelLarge, color = EngineCyan)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -935,29 +1151,26 @@ fun SkyAndGraphicsDrawerPanel(
                         .testTag("sky_phase_${phase.name}")
                 ) {
                     Column {
-                        Box(modifier = Modifier.fillMaxWidth().height(54.dp)) {
+                        Box(modifier = Modifier.fillMaxWidth().height(46.dp)) {
                             AsyncImage(
                                 model = project.customSkyFor(phase) ?: res,
                                 contentDescription = phase.label,
                                 placeholder = preview,
                                 error = preview,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxWidth().height(54.dp)
+                                modifier = Modifier.fillMaxWidth().height(46.dp)
                             )
                             if (selected) {
                                 Icon(
                                     Icons.Default.CheckCircle,
                                     contentDescription = "Selected",
                                     tint = EngineCyan,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(4.dp)
-                                        .size(16.dp)
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(15.dp)
                                 )
                             }
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -968,21 +1181,29 @@ fun SkyAndGraphicsDrawerPanel(
             }
         }
 
-        // Upload custom fiery/custom skybox image via Photo Picker
+        // Start-hour slider + 24 min = 24h indicator
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Start Hour: $clockLabel", style = MaterialTheme.typography.labelSmall, color = EngineAmber)
+            Slider(
+                value = currentHour.coerceIn(0f, 24f),
+                onValueChange = onSetTimeOfDay,
+                valueRange = 0f..24f,
+                modifier = Modifier.weight(1f).testTag("sky_hour_slider")
+            )
+        }
+
         OutlinedButton(
             onClick = { onUploadCustomSky(project.skyPhaseEnum) },
             border = BorderStroke(1.dp, EngineAmber.copy(alpha = 0.7f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("upload_custom_sky_btn")
+            modifier = Modifier.fillMaxWidth().testTag("upload_custom_sky_btn")
         ) {
-            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = EngineAmber, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                "Upload Custom ${project.skyPhaseEnum.label} Sky Image",
-                style = MaterialTheme.typography.labelMedium,
-                color = EngineAmber
-            )
+            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = EngineAmber, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Upload Custom ${project.skyPhaseEnum.label} Sky Image", style = MaterialTheme.typography.labelSmall, color = EngineAmber)
         }
 
         Row(
@@ -990,7 +1211,10 @@ fun SkyAndGraphicsDrawerPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Auto Day-Night Cycle", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Column {
+                Text("Auto Day-Night Cycle", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                Text("24 min real time = 24h game cycle (1 min = 1h)", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+            }
             Switch(checked = project.autoCycle, onCheckedChange = onToggleAutoCycle)
         }
 

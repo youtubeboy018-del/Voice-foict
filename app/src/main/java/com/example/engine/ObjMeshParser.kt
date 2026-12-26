@@ -198,6 +198,56 @@ object ObjMeshParser {
         }
     }
 
+    fun copyHouseImageToInternal(context: Context, uri: Uri): Result<String> =
+        copyMediaFile(context, uri, "house_images", "house", "jpg")
+
+    fun copyExportLogoToInternal(context: Context, uri: Uri): Result<String> =
+        copyMediaFile(context, uri, "export_logos", "logo", "png")
+
+    fun copyStartUiBgToInternal(context: Context, uri: Uri): Result<String> =
+        copyMediaFile(context, uri, "start_ui_bg", "bg", "jpg")
+
+    fun copyAudioToInternal(context: Context, uri: Uri, slotKey: String): Result<String> {
+        val ext = resolveDisplayName(context, uri)?.substringAfterLast('.', "mp3")?.lowercase()
+            ?.takeIf { it in listOf("mp3", "wav", "ogg", "m4a", "aac") } ?: "mp3"
+        return copyMediaFile(context, uri, "custom_sounds", "snd_${slotKey.lowercase()}", ext)
+    }
+
+    private fun copyMediaFile(context: Context, uri: Uri, folder: String, prefix: String, ext: String): Result<String> {
+        return try {
+            val dir = File(context.filesDir, folder).apply { mkdirs() }
+            val outFile = File(dir, "${prefix}_${System.currentTimeMillis()}.$ext")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return Result.failure(IllegalStateException("Unable to read selected file."))
+            Result.success(outFile.absolutePath)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun saveCustomPhoneHtml(context: Context, projectId: String, html: String): Result<String> {
+        return try {
+            val dir = File(context.filesDir, "custom_phone").apply { mkdirs() }
+            val safeId = projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val outFile = File(dir, "smr_${safeId}.html")
+            outFile.writeText(html, Charsets.UTF_8)
+            Result.success(outFile.absolutePath)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun loadCustomPhoneHtml(path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        return runCatching {
+            val f = File(path)
+            if (f.exists()) f.readText(Charsets.UTF_8) else null
+        }.getOrNull()
+    }
+
     private fun resolveDisplayName(context: Context, uri: Uri): String? {
         return try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

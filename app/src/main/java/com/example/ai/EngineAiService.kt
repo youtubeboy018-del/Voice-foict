@@ -83,6 +83,19 @@ class EngineAiService {
         )
     )
 
+    private val missionSchema = Schema.obj(
+        properties = mapOf(
+            "title" to Schema.string("Catchy short mission title under 40 chars"),
+            "startMessage" to Schema.string("Exciting mission start banner message under 110 chars"),
+            "finishMessage" to Schema.string("Mission complete message under 110 chars"),
+            "rewardPoints" to Schema.integer("Cash reward between 2500 and 50000"),
+            "timeLimitSec" to Schema.integer("Time limit in seconds between 60 and 300"),
+            "step1Msg" to Schema.string("Objective message for first waypoint"),
+            "step2Msg" to Schema.string("Objective message for second waypoint"),
+            "step3Msg" to Schema.string("Objective message for final escape waypoint")
+        )
+    )
+
     private fun buildModel(
         modelName: String,
         level: ThinkingLevel,
@@ -113,6 +126,14 @@ class EngineAiService {
 
     private val fallbackVehicleModel by lazy {
         buildModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, vehicleSchema)
+    }
+
+    private val primaryMissionModel by lazy {
+        buildModel("gemini-4-hydrogen", ThinkingLevel.LOW, missionSchema)
+    }
+
+    private val fallbackMissionModel by lazy {
+        buildModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, missionSchema)
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -288,4 +309,56 @@ class EngineAiService {
             Result.failure(e)
         }
     }
+
+    suspend fun generateMissionPlan(
+        presetLabel: String,
+        worldHint: String
+    ): Result<GeneratedMissionPlan> {
+        return try {
+            val promptText = """
+                You are a GTA-style open-world mission designer for FAYSAL OWGE (mobile landscape game engine).
+                Design a fun, dramatic $presetLabel mission set in: $worldHint.
+                Provide a crisp title, punchy startMessage, finishMessage, fair rewardPoints, timeLimitSec, and 3 escalating objective waypoint messages.
+            """.trimIndent()
+            val jsonText = runWithFallback(primaryMissionModel, fallbackMissionModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(promptText).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+            if (jsonText.isBlank()) {
+                return Result.failure(IllegalStateException("AI returned an empty mission plan."))
+            }
+            val json = JSONObject(jsonText)
+            Result.success(
+                GeneratedMissionPlan(
+                    title = json.optString("title", presetLabel).take(55),
+                    startMessage = json.optString("startMessage", "Mission live! Follow the glowing markers.").take(160),
+                    finishMessage = json.optString("finishMessage", "Mission complete! Reward wired.").take(160),
+                    rewardPoints = json.optInt("rewardPoints", 15000).coerceIn(500, 100000),
+                    timeLimitSec = json.optInt("timeLimitSec", 180).coerceIn(30, 600),
+                    step1Msg = json.optString("step1Msg", "Reach the entrance!").take(110),
+                    step2Msg = json.optString("step2Msg", "Grab the vault loot!").take(110),
+                    step3Msg = json.optString("step3Msg", "Escape to the safe zone!").take(110)
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AI mission generation failed", e)
+            Result.failure(e)
+        }
+    }
 }
+
+data class GeneratedMissionPlan(
+    val title: String,
+    val startMessage: String,
+    val finishMessage: String,
+    val rewardPoints: Int,
+    val timeLimitSec: Int,
+    val step1Msg: String,
+    val step2Msg: String,
+    val step3Msg: String
+)

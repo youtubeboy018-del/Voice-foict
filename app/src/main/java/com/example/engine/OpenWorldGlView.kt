@@ -44,6 +44,7 @@ private class TouchOpenWorldGlView(
     private val onTapPick: (String?) -> Unit
 ) : GLSurfaceView(context) {
 
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var lastX = 0f
     private var lastY = 0f
     private var downX = 0f
@@ -79,30 +80,52 @@ private class TouchOpenWorldGlView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        scaleDetector.onTouchEvent(event)
+        if (!engineRenderer.isPlaytest) {
+            scaleDetector.onTouchEvent(event)
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
                 lastX = event.x
                 lastY = event.y
                 downX = event.x
                 downY = event.y
                 moved = false
             }
-            MotionEvent.ACTION_MOVE -> {
-                if (!isScaling && event.pointerCount == 1) {
-                    val dx = event.x - lastX
-                    val dy = event.y - lastY
-                    if (abs(event.x - downX) > 16f || abs(event.y - downY) > 16f) {
-                        moved = true
-                    }
-                    engineRenderer.orbitYawDeg -= dx * 0.35f
-                    engineRenderer.orbitPitchDeg = (engineRenderer.orbitPitchDeg + dy * 0.25f).coerceIn(8f, 74f)
-                    lastX = event.x
-                    lastY = event.y
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (engineRenderer.isPlaytest && activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                    val idx = event.actionIndex
+                    activePointerId = event.getPointerId(idx)
+                    lastX = event.getX(idx)
+                    lastY = event.getY(idx)
                 }
             }
-            MotionEvent.ACTION_UP -> {
-                if (!moved && !isScaling && !engineRenderer.isPlaytest) {
+            MotionEvent.ACTION_MOVE -> {
+                if (!isScaling && activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) {
+                        val x = event.getX(idx)
+                        val y = event.getY(idx)
+                        val dx = x - lastX
+                        val dy = y - lastY
+                        if (abs(x - downX) > 16f || abs(y - downY) > 16f) {
+                            moved = true
+                        }
+                        engineRenderer.orbitYawDeg -= dx * 0.35f
+                        engineRenderer.orbitPitchDeg = (engineRenderer.orbitPitchDeg + dy * 0.25f).coerceIn(8f, 74f)
+                        lastX = x
+                        lastY = y
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upId = event.getPointerId(event.actionIndex)
+                if (upId == activePointerId) {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (event.actionMasked == MotionEvent.ACTION_UP && !moved && !isScaling && !engineRenderer.isPlaytest) {
                     val tx = event.x
                     val ty = event.y
                     queueEvent {
@@ -110,6 +133,7 @@ private class TouchOpenWorldGlView(
                         post { onTapPick(picked) }
                     }
                 }
+                activePointerId = MotionEvent.INVALID_POINTER_ID
             }
         }
         return true

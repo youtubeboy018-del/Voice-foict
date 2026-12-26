@@ -30,11 +30,16 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    function isValidControlIcons(data) {
-      return !('customControlIcons' in data) || (
-        data.customControlIcons is map &&
-        data.customControlIcons.size() <= 10
-      );
+    function isOptNumberRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptIntRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidMapLimit(data, key, maxSize) {
+      return !(key in data) || (data[key] is map && data[key].size() <= maxSize);
     }
 
     function isValidPhoneApps(data) {
@@ -45,17 +50,11 @@ service cloud.firestore {
       );
     }
 
-    function isValidRigConfig(data) {
-      return !('aiRigConfig' in data) || (
-        data.aiRigConfig is map &&
-        data.aiRigConfig.size() <= 16
-      );
-    }
-
-    function isValidVehicleConfig(data) {
-      return !('aiVehicleConfig' in data) || (
-        data.aiVehicleConfig is map &&
-        data.aiVehicleConfig.size() <= 24
+    function isValidNpcWaypoints(data) {
+      return !('npcWaypoints' in data) || (
+        data.npcWaypoints is list &&
+        data.npcWaypoints.size() <= 24 &&
+        (data.npcWaypoints.size() == 0 || data.npcWaypoints[0] is map)
       );
     }
 
@@ -66,11 +65,26 @@ service cloud.firestore {
         data.skyPhase in ['DAY', 'AFTERNOON', 'NIGHT'] &&
         data.autoCycle is bool &&
         data.cycleSpeed is number && data.cycleSpeed >= 0.1 && data.cycleSpeed <= 10.0 &&
+        isOptNumberRange(data, 'timeOfDayHours', 0.0, 24.0) &&
         isOptBoundedString(data, 'customSkyDayUri', 500) &&
         isOptBoundedString(data, 'customSkyAfternoonUri', 500) &&
         isOptBoundedString(data, 'customSkyNightUri', 500) &&
-        isValidControlIcons(data) &&
+        isValidMapLimit(data, 'customControlIcons', 16) &&
         isValidPhoneApps(data) &&
+        isOptBoundedString(data, 'customPhoneHtmlPath', 500) &&
+        isValidMapLimit(data, 'customSounds', 12) &&
+        isValidMapLimit(data, 'hudLayout', 24) &&
+        isOptIntRange(data, 'playerCash', 0, 1000000000) &&
+        isOptBoundedString(data, 'activeHomeHouseId', 128) &&
+        isOptBoundedString(data, 'exportGameName', 60) &&
+        isOptBoundedString(data, 'exportPackageName', 120) &&
+        isOptBoundedString(data, 'exportLogoPath', 500) &&
+        (!('startUiEnabled' in data) || data.startUiEnabled is bool) &&
+        (!('startUiPreset' in data) || data.startUiPreset in ['SIMPLE', 'CHAR_360']) &&
+        isOptBoundedString(data, 'startUiBgPath', 500) &&
+        isOptIntRange(data, 'maxHealth', 50, 1000) &&
+        (!('policeEnabled' in data) || data.policeEnabled is bool) &&
+        isOptBoundedString(data, 'policeModelPath', 500) &&
         data.renderQuality in ['BALANCED', 'HIGH', 'ULTRA'] &&
         data.chunkLoadRadius is int && data.chunkLoadRadius >= 1 && data.chunkLoadRadius <= 3 &&
         data.showColliders is bool &&
@@ -85,7 +99,7 @@ service cloud.firestore {
       return data.userId == userId &&
         data.projectId == projectId &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
-        data.category in ['BUILDING', 'ROAD', 'WATER', 'PROP', 'CHARACTER', 'VEHICLE', 'RAMP', 'TREE'] &&
+        data.category in ['BUILDING', 'BANK', 'HOUSE', 'ROAD', 'WATER', 'SPAWN', 'PROP', 'CHARACTER', 'VEHICLE', 'RAMP', 'TREE'] &&
         data.meshPreset is string && data.meshPreset.size() >= 1 && data.meshPreset.size() <= 60 &&
         isOptBoundedString(data, 'customObjPath', 500) &&
         data.posX is number && data.posX >= -100000 && data.posX <= 100000 &&
@@ -100,10 +114,19 @@ service cloud.firestore {
         data.colliderD is number && data.colliderD > 0.0 && data.colliderD <= 100000.0 &&
         data.vehicleConfirmed is bool &&
         (!('waterVolume' in data) || data.waterVolume is bool) &&
+        (!('npcMode' in data) || data.npcMode is bool) &&
+        isValidNpcWaypoints(data) &&
+        (!('safeHouseEnabled' in data) || data.safeHouseEnabled is bool) &&
+        isOptIntRange(data, 'housePrice', 0, 100000000) &&
+        (!('houseOwned' in data) || data.houseOwned is bool) &&
+        isOptNumberRange(data, 'houseSpawnX', -100000.0, 100000.0) &&
+        isOptNumberRange(data, 'houseSpawnY', -10000.0, 100000.0) &&
+        isOptNumberRange(data, 'houseSpawnZ', -100000.0, 100000.0) &&
+        isOptBoundedString(data, 'houseImagePath', 500) &&
         data.aiRigReady is bool &&
         data.aiCarReady is bool &&
-        isValidRigConfig(data) &&
-        isValidVehicleConfig(data) &&
+        isValidMapLimit(data, 'aiRigConfig', 16) &&
+        isValidMapLimit(data, 'aiVehicleConfig', 24) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -112,14 +135,14 @@ service cloud.firestore {
       return data.userId == userId &&
         data.projectId == projectId &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
-        data.presetType in ['RACE', 'CHECKPOINT', 'DELIVERY', 'TRIGGER'] &&
+        data.presetType in ['RACE', 'CHECKPOINT', 'DELIVERY', 'BANK_ROBBERY', 'TRIGGER'] &&
         data.startX is number && data.startX >= -100000 && data.startX <= 100000 &&
         data.startZ is number && data.startZ >= -100000 && data.startZ <= 100000 &&
         data.startMessage is string && data.startMessage.size() <= 200 &&
         data.finishMessage is string && data.finishMessage.size() <= 200 &&
         data.waypoints is list && data.waypoints.size() <= 12 &&
         (data.waypoints.size() == 0 || data.waypoints[0] is map) &&
-        data.rewardPoints is int && data.rewardPoints >= 0 && data.rewardPoints <= 100000 &&
+        data.rewardPoints is int && data.rewardPoints >= 0 && data.rewardPoints <= 1000000 &&
         data.timeLimitSec is int && data.timeLimitSec >= 0 && data.timeLimitSec <= 3600 &&
         data.autoTrigger is bool &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -139,9 +162,13 @@ service cloud.firestore {
           'objectCount', 'missionCount', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'userId', 'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed',
+          'userId', 'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed', 'timeOfDayHours',
           'customSkyDayUri', 'customSkyAfternoonUri', 'customSkyNightUri',
-          'customControlIcons', 'customPhoneApps',
+          'customControlIcons', 'customPhoneApps', 'customPhoneHtmlPath',
+          'customSounds', 'hudLayout', 'playerCash', 'activeHomeHouseId',
+          'exportGameName', 'exportPackageName', 'exportLogoPath',
+          'startUiEnabled', 'startUiPreset', 'startUiBgPath',
+          'maxHealth', 'policeEnabled', 'policeModelPath',
           'renderQuality', 'chunkLoadRadius', 'showColliders', 'showCullingMap',
           'objectCount', 'missionCount', 'createdAt', 'updatedAt'
         ]);
@@ -152,9 +179,13 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed',
+          'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed', 'timeOfDayHours',
           'customSkyDayUri', 'customSkyAfternoonUri', 'customSkyNightUri',
-          'customControlIcons', 'customPhoneApps',
+          'customControlIcons', 'customPhoneApps', 'customPhoneHtmlPath',
+          'customSounds', 'hudLayout', 'playerCash', 'activeHomeHouseId',
+          'exportGameName', 'exportPackageName', 'exportLogoPath',
+          'startUiEnabled', 'startUiPreset', 'startUiBgPath',
+          'maxHealth', 'policeEnabled', 'policeModelPath',
           'renderQuality', 'chunkLoadRadius', 'showColliders', 'showCullingMap',
           'objectCount', 'missionCount', 'updatedAt'
         ]);
@@ -178,8 +209,11 @@ service cloud.firestore {
             'userId', 'projectId', 'name', 'category', 'meshPreset', 'customObjPath',
             'posX', 'posY', 'posZ', 'rotY', 'scale', 'colorHex',
             'colliderEnabled', 'colliderW', 'colliderH', 'colliderD',
-            'vehicleConfirmed', 'waterVolume', 'aiRigReady', 'aiCarReady',
-            'aiRigConfig', 'aiVehicleConfig', 'createdAt', 'updatedAt'
+            'vehicleConfirmed', 'waterVolume', 'npcMode', 'npcWaypoints',
+            'safeHouseEnabled', 'housePrice', 'houseOwned',
+            'houseSpawnX', 'houseSpawnY', 'houseSpawnZ', 'houseImagePath',
+            'aiRigReady', 'aiCarReady', 'aiRigConfig', 'aiVehicleConfig',
+            'createdAt', 'updatedAt'
           ]);
 
         allow update: if isOwner(userId) &&
@@ -192,8 +226,11 @@ service cloud.firestore {
             'name', 'category', 'meshPreset', 'customObjPath',
             'posX', 'posY', 'posZ', 'rotY', 'scale', 'colorHex',
             'colliderEnabled', 'colliderW', 'colliderH', 'colliderD',
-            'vehicleConfirmed', 'waterVolume', 'aiRigReady', 'aiCarReady',
-            'aiRigConfig', 'aiVehicleConfig', 'updatedAt'
+            'vehicleConfirmed', 'waterVolume', 'npcMode', 'npcWaypoints',
+            'safeHouseEnabled', 'housePrice', 'houseOwned',
+            'houseSpawnX', 'houseSpawnY', 'houseSpawnZ', 'houseImagePath',
+            'aiRigReady', 'aiCarReady', 'aiRigConfig', 'aiVehicleConfig',
+            'updatedAt'
           ]);
 
         allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(objectId);

@@ -200,6 +200,137 @@ test("Owner can create, list, update settings, and add objects/missions", async 
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+
+  // Turn 3: SPAWN point, BANK, HOUSE, NPC car w/ waypoints, Safe House fields, HUD, Sounds, Cash & Export
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/objects/obj_spawn`).set({
+      userId: ALICE_UID,
+      projectId: "proj_1",
+      name: "Spawn Point",
+      category: "SPAWN",
+      meshPreset: "spawn_point",
+      posX: 0.0,
+      posY: 0.0,
+      posZ: 0.0,
+      rotY: 0.0,
+      scale: 1.0,
+      colorHex: "#00E676",
+      colliderEnabled: false,
+      colliderW: 2.0,
+      colliderH: 0.4,
+      colliderD: 2.0,
+      vehicleConfirmed: false,
+      aiRigReady: false,
+      aiCarReady: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/objects/obj_npc_car`).set({
+      ...sampleCar(ALICE_UID, "proj_1", now),
+      name: "NPC Taxi",
+      npcMode: true,
+      npcWaypoints: [{ x: 10.0, z: 0.0 }, { x: 10.0, z: 25.0 }],
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/objects/obj_house`).set({
+      userId: ALICE_UID,
+      projectId: "proj_1",
+      name: "Hilltop Safe House",
+      category: "HOUSE",
+      meshPreset: "house_modern",
+      posX: -18.0,
+      posY: 0.0,
+      posZ: -12.0,
+      rotY: 90.0,
+      scale: 1.0,
+      colorHex: "#38BDF8",
+      colliderEnabled: true,
+      colliderW: 10.0,
+      colliderH: 6.2,
+      colliderD: 9.0,
+      vehicleConfirmed: false,
+      safeHouseEnabled: true,
+      housePrice: 15000,
+      houseOwned: false,
+      houseSpawnX: -18.0,
+      houseSpawnY: 0.0,
+      houseSpawnZ: -12.0,
+      houseImagePath: "/data/user/0/app/files/houses/house_1.jpg",
+      aiRigReady: false,
+      aiCarReady: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/objects/obj_bank`).set({
+      userId: ALICE_UID,
+      projectId: "proj_1",
+      name: "City Reserve Bank",
+      category: "BANK",
+      meshPreset: "bank_building",
+      posX: 22.0,
+      posY: 0.0,
+      posZ: 10.0,
+      rotY: 0.0,
+      scale: 1.0,
+      colorHex: "#CBD5E1",
+      colliderEnabled: true,
+      colliderW: 14.0,
+      colliderH: 9.5,
+      colliderD: 11.0,
+      vehicleConfirmed: false,
+      aiRigReady: false,
+      aiCarReady: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/missions/mis_bank`).set({
+      userId: ALICE_UID,
+      projectId: "proj_1",
+      title: "City Bank Heist",
+      presetType: "BANK_ROBBERY",
+      startX: 22.0,
+      startZ: 14.0,
+      startMessage: "HEIST LIVE!",
+      finishMessage: "ESCAPED!",
+      waypoints: [{ x: 22.0, z: 7.5, message: "Vault", radius: 4.0 }],
+      rewardPoints: 15000,
+      timeLimitSec: 180,
+      autoTrigger: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1`).update({
+      playerCash: 40000,
+      timeOfDayHours: 14.5,
+      customPhoneHtmlPath: "/data/user/0/app/files/custom_phone/smr_proj_1.html",
+      customSounds: { PUNCH: "/data/user/0/app/files/sounds/punch.mp3" },
+      hudLayout: { joyX: 12, joyY: -10, joyS: 1.1, actX: -8, actY: -4, actS: 0.95, phX: -6, phY: 0, phS: 1.0 },
+      exportGameName: "Dhaka Legends",
+      exportPackageName: "com.faysal.dhakalegends",
+      exportLogoPath: "/data/user/0/app/files/logos/logo.png",
+      startUiEnabled: true,
+      startUiPreset: "CHAR_360",
+      startUiBgPath: "/data/user/0/app/files/start_ui_bg/bg_1.jpg",
+      maxHealth: 150,
+      policeEnabled: true,
+      policeModelPath: "/data/user/0/app/files/models/police.obj",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
 });
 
 test("Cross-user access and invalid/poisoned payloads are rejected", async () => {

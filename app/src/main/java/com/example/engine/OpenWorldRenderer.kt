@@ -15,14 +15,16 @@ import com.example.data.CharacterAnim
 import com.example.data.ChunkStatus
 import com.example.data.EngineTelemetry
 import com.example.data.GameMission
+import com.example.data.MapEntityDot
+import com.example.data.NpcWaypoint
 import com.example.data.ObjectCategory
 import com.example.data.RenderQuality
 import com.example.data.SceneObject
 import com.example.data.SkyPhase
+import com.example.data.SoundSlot
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
@@ -37,19 +39,25 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Hardware-accelerated OpenGL ES 2.0 open-world renderer featuring:
- * - 5x5 chunk streaming grid (only nearby chunks loaded)
- * - Real 6-plane camera frustum culling (off-screen chunks skipped)
- * - Dynamic Day / Fiery Afternoon / Night + custom uploaded skybox textures
- * - Articulated humanoid character auto-rig with 8 real-time animations
- * - 4-wheel rotating/steering vehicles powered by AI wheel/physics profiles
- * - Custom imported .OBJ mesh rendering with AABB colliders
- * - Interactive playtest physics + mission checkpoint detection
+ * Hardware-accelerated OpenGL ES 2.0 landscape open-world renderer for FAYSAL OWGE:
+ * - Clean green grass chunk streaming grid (no default city or default spawn)
+ * - 6-plane camera frustum culling
+ * - Realistic 24-minute = 24-hour continuous Day / Sunset / Night cycle
+ * - High-quality multi-segment articulated animations (thigh/shin, upper/lower arm, torso, punch, shoot, swim)
+ * - Skeleton bone overlay strictly hidden during gameplay (Editor selected-object only)
+ * - Spawn Points strictly hidden during gameplay (Editor dev beacon only)
+ * - AI NPC Traffic Cars (stop for player & queue behind other cars, stealable!)
+ * - AI NPC Pedestrians (patrol custom waypoints)
+ * - Procedural 3D Bank (Bank Robbery preset) & Safe Houses with interior spawn
  */
 class OpenWorldRenderer(
     private val context: Context,
     private val onTelemetry: (EngineTelemetry) -> Unit,
-    private val onMissionBanner: (String, Boolean) -> Unit
+    private val onMissionBanner: (String, Boolean) -> Unit,
+    private val onSoundEvent: (SoundSlot) -> Unit = {},
+    private val onEngineAudio: (Boolean, Float) -> Unit = { _, _ -> },
+    private val onMissionReward: (Int) -> Unit = {},
+    private val onMissionWin: (String, Int) -> Unit = { _, _ -> }
 ) : GLSurfaceView.Renderer {
 
     companion object {
@@ -61,18 +69,28 @@ class OpenWorldRenderer(
     @Volatile var sceneObjects: List<SceneObject> = emptyList()
     @Volatile var missions: List<GameMission> = emptyList()
     @Volatile var selectedObjectId: String? = null
-    @Volatile var skyPhase: SkyPhase = SkyPhase.AFTERNOON
+    @Volatile var skyPhase: SkyPhase = SkyPhase.DAY
     @Volatile var autoCycle: Boolean = false
     @Volatile var cycleSpeed: Float = 1f
+    @Volatile var timeOfDayHours: Float = 12.0f
     @Volatile var customSkyPaths: Map<SkyPhase, String> = emptyMap()
     @Volatile var renderQuality: RenderQuality = RenderQuality.HIGH
     @Volatile var chunkLoadRadius: Int = 2
     @Volatile var showColliders: Boolean = false
     @Volatile var showRigOverlay: Boolean = false
     @Volatile var isPlaytest: Boolean = false
+    @Volatile var isLobbyPreview: Boolean = false
+    @Volatile var lobbyYawDeg: Float = 0f
+    @Volatile var lobbyBgPath: String? = null
+    @Volatile var maxPlayerHealth: Int = 100
+    @Volatile var policeEnabled: Boolean = true
+    @Volatile var policeModelPath: String? = null
+    @Volatile var gpsTargetX: Float? = null
+    @Volatile var gpsTargetZ: Float? = null
+    @Volatile var gpsTargetLabel: String? = null
     @Volatile var previewAnim: CharacterAnim = CharacterAnim.IDLE
 
-    // Playtest input controls (mutated from Compose joystick/buttons)
+    // Playtest input controls (multi-touch safe volatile flags)
     @Volatile var joyX: Float = 0f
     @Volatile var joyY: Float = 0f
     @Volatile var wantsJump: Boolean = false
@@ -80,27 +98,83 @@ class OpenWorldRenderer(
     @Volatile var wantsLookUp: Boolean = false
     @Volatile var wantsRun: Boolean = false
     @Volatile var wantsTurbo: Boolean = false
+    @Volatile var wantsBrake: Boolean = false
+
+    // One-shot action timers (punch / shoot)
+    @Volatile private var punchTimer: Float = 0f
+    @Volatile private var shootTimer: Float = 0f
 
     // Camera state
     @Volatile var orbitYawDeg: Float = 38f
-    @Volatile var orbitPitchDeg: Float = 24f
+    @Volatile var orbitPitchDeg: Float = 22f
     @Volatile var orbitDistance: Float = 22f
     @Volatile var focusX: Float = 0f
-    @Volatile var focusY: Float = 1.8f
-    @Volatile var focusZ: Float = 6f
+    @Volatile var focusY: Float = 1.6f
+    @Volatile var focusZ: Float = 0f
 
     // Player & Driving runtime state
     private var playerX = 0f
     private var playerY = 0f
-    private var playerZ = 2f
+    private var playerZ = 0f
     private var playerVelY = 0f
     private var playerYawDeg = 0f
     private var activeAnim = CharacterAnim.IDLE
+    private var smoothSpeed = 0f
     private var drivingVehicleId: String? = null
     private var vehicleSpeed = 0f
     private var vehicleSteerDeg = 0f
     private var wheelSpinRad = 0f
     private var isPlayerSwimming = false
+    private var crashCooldown = 0f
+    private var brakeCooldown = 0f
+
+    // Health, Death & Wanted Police runtime state
+    @Volatile private var playerHealth: Float = 100f
+    @Volatile private var isPlayerDead: Boolean = false
+    @Volatile private var wantedStars: Int = 0
+    @Volatile private var npcKills: Int = 0
+    private var peakFallSpeed: Float = 0f
+    private var damageFlashTimer: Float = 0f
+
+    // Police officer runtime state (1-to-5 star chase AI)
+    private data class PoliceOfficer(
+        val id: Int,
+        var x: Float,
+        var z: Float,
+        var yawDeg: Float,
+        var shootCooldown: Float = 0.9f,
+        var moving: Boolean = true,
+        var flashTimer: Float = 0f
+    )
+    private val policeOfficers = ArrayList<PoliceOfficer>()
+    private var nextPoliceId = 1
+
+    // Smooth animation blend cache for fluid transitions
+    private var blendHipBob = 0f
+    private var blendSpine = 0f
+    private var blendLThigh = 0f; private var blendRThigh = 0f
+    private var blendLKnee = 0f; private var blendRKnee = 0f
+    private var blendLArm = 0f; private var blendRArm = 0f
+    private var blendLElbow = -8f; private var blendRElbow = -8f
+    private var blendCrouch = 0f
+    private var blendHead = 0f
+
+    // NPC runtime tracking (so cars obey traffic & pedestrians walk routes live)
+    private data class NpcRuntimeState(
+        var x: Float,
+        var y: Float,
+        var z: Float,
+        var yawDeg: Float,
+        var speed: Float = 0f,
+        var waypointIdx: Int = 0,
+        var waitTimer: Float = 0f,
+        var wheelSpin: Float = 0f,
+        var moving: Boolean = false,
+        var hp: Float = 100f,
+        var alive: Boolean = true,
+        var hitFlash: Float = 0f
+    )
+    private val npcStates = ConcurrentHashMap<String, NpcRuntimeState>()
 
     // Mission runtime state
     private var activeMissionId: String? = null
@@ -125,8 +199,43 @@ class OpenWorldRenderer(
     private var loadedCustomPaths = HashSet<String>()
     private val customObjCache = ConcurrentHashMap<String, MeshBuffer>()
     private val failedObjPaths = HashSet<String>()
+    private val identityMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+    private val lobbyQuadVerts: java.nio.FloatBuffer = java.nio.ByteBuffer
+        .allocateDirect(6 * 3 * 4)
+        .order(java.nio.ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .apply {
+            put(
+                floatArrayOf(
+                    -1f, -1f, 0f,
+                     1f, -1f, 0f,
+                     1f,  1f, 0f,
+                    -1f, -1f, 0f,
+                     1f,  1f, 0f,
+                    -1f,  1f, 0f
+                )
+            )
+            position(0)
+        }
+    private val lobbyQuadUvs: java.nio.FloatBuffer = java.nio.ByteBuffer
+        .allocateDirect(6 * 2 * 4)
+        .order(java.nio.ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .apply {
+            put(
+                floatArrayOf(
+                    0f, 1f,
+                    1f, 1f,
+                    1f, 0f,
+                    0f, 1f,
+                    1f, 0f,
+                    0f, 0f
+                )
+            )
+            position(0)
+        }
 
-    // Snapshot capture for Gemini multimodal Vision AI
+    // Snapshot capture for AI Vision
     private val pendingSnapshotCallback = AtomicReference<((Bitmap?) -> Unit)?>(null)
     private var surfaceW = 1
     private var surfaceH = 1
@@ -143,7 +252,6 @@ class OpenWorldRenderer(
     // Timing & telemetry
     private var lastFrameNs = System.nanoTime()
     private var animTime = 0f
-    private var cycleTimer = 0f
     private var fpsFrameCount = 0
     private var fpsLastReportNs = System.nanoTime()
     private var currentFps = 60
@@ -152,19 +260,161 @@ class OpenWorldRenderer(
         pendingSnapshotCallback.set(callback)
     }
 
-    fun resetPlaytestFromScene() {
-        val hero = sceneObjects.firstOrNull { it.categoryEnum == ObjectCategory.CHARACTER }
-        playerX = hero?.posX?.toFloat() ?: 0f
-        playerY = hero?.posY?.toFloat() ?: 0f
-        playerZ = hero?.posZ?.toFloat() ?: 2f
-        playerYawDeg = hero?.rotY?.toFloat() ?: 0f
+    fun triggerPunch() {
+        if (isPlayerDead) return
+        punchTimer = 0.48f
+        onSoundEvent(SoundSlot.PUNCH)
+        applyPlayerAttack(range = 4.2f, damage = 50f)
+    }
+
+    fun triggerShoot() {
+        if (isPlayerDead) return
+        shootTimer = 0.36f
+        onSoundEvent(SoundSlot.GUNSHOT)
+        applyPlayerAttack(range = 24.0f, damage = 55f)
+    }
+
+    fun setGpsTarget(x: Float, z: Float, label: String) {
+        gpsTargetX = x
+        gpsTargetZ = z
+        gpsTargetLabel = label
+    }
+
+    fun clearGpsTarget() {
+        gpsTargetX = null
+        gpsTargetZ = null
+        gpsTargetLabel = null
+    }
+
+    private fun applyPlayerAttack(range: Float, damage: Float) {
+        val fwdRad = Math.toRadians(playerYawDeg.toDouble()).toFloat()
+        val fwdX = sin(fwdRad)
+        val fwdZ = cos(fwdRad)
+        val rangeSq = range * range
+
+        var hitAny = false
+        // Check NPC pedestrians
+        for (obj in sceneObjects) {
+            if (obj.categoryEnum != ObjectCategory.CHARACTER || !obj.npcMode) continue
+            val st = npcStates.getOrPut(obj.id) {
+                NpcRuntimeState(obj.posX.toFloat(), obj.posY.toFloat(), obj.posZ.toFloat(), obj.rotY.toFloat())
+            }
+            if (!st.alive) continue
+            val dx = st.x - playerX
+            val dz = st.z - playerZ
+            val dSq = dx * dx + dz * dz
+            if (dSq > rangeSq) continue
+            val d = sqrt(dSq).coerceAtLeast(0.01f)
+            val dot = (dx / d) * fwdX + (dz / d) * fwdZ
+            if (d < 2.2f || dot > 0.35f) {
+                st.hp -= damage
+                st.hitFlash = 0.25f
+                hitAny = true
+                if (st.hp <= 0f) {
+                    st.alive = false
+                    st.moving = false
+                    npcKills++
+                    if (policeEnabled && wantedStars < 5) {
+                        wantedStars = (wantedStars + 1).coerceAtMost(5)
+                        onMissionBanner("★".repeat(wantedStars) + " WANTED LEVEL $wantedStars!", false)
+                    } else if (!policeEnabled) {
+                        onMissionBanner("NPC Defeated ($npcKills)", false)
+                    }
+                }
+                break
+            }
+        }
+        // Check attacking police officers (can knock one out while shooting/punching!)
+        if (!hitAny && policeOfficers.isNotEmpty()) {
+            val iter = policeOfficers.iterator()
+            while (iter.hasNext()) {
+                val p = iter.next()
+                val dx = p.x - playerX
+                val dz = p.z - playerZ
+                val dSq = dx * dx + dz * dz
+                if (dSq <= rangeSq) {
+                    val d = sqrt(dSq).coerceAtLeast(0.01f)
+                    val dot = (dx / d) * fwdX + (dz / d) * fwdZ
+                    if (d < 2.2f || dot > 0.35f) {
+                        iter.remove()
+                        if (policeEnabled && wantedStars < 5) {
+                            wantedStars = (wantedStars + 1).coerceAtMost(5)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyDamage(amount: Float) {
+        if (isPlayerDead || !isPlaytest) return
+        playerHealth = (playerHealth - amount).coerceAtLeast(0f)
+        damageFlashTimer = 0.25f
+        if (playerHealth <= 0f) {
+            isPlayerDead = true
+            vehicleSpeed = 0f
+            onEngineAudio(false, 0f)
+            onSoundEvent(SoundSlot.CRASH)
+        }
+    }
+
+    fun respawnPlayer(activeHomeHouseId: String? = null) {
+        resetPlaytestFromSpawn(activeHomeHouseId)
+    }
+
+    /**
+     * Spawns the player at the configured Safe House (if active) or required explicit Spawn Point.
+     * Returns false when no explicit Spawn Point exists on the map.
+     */
+    fun resetPlaytestFromSpawn(activeHomeHouseId: String? = null): Boolean {
+        val homeHouse = activeHomeHouseId?.let { id ->
+            sceneObjects.firstOrNull { it.id == id && it.actsAsSafeHouse && it.houseOwned }
+        }
+        val spawn = sceneObjects.firstOrNull { it.categoryEnum == ObjectCategory.SPAWN }
+        if (homeHouse == null && spawn == null) {
+            return false
+        }
+        if (homeHouse != null) {
+            playerX = homeHouse.houseSpawnX.toFloat()
+            playerY = homeHouse.houseSpawnY.toFloat().coerceAtLeast(0f)
+            playerZ = homeHouse.houseSpawnZ.toFloat()
+            playerYawDeg = homeHouse.rotY.toFloat()
+        } else if (spawn != null) {
+            playerX = spawn.posX.toFloat()
+            playerY = spawn.posY.toFloat().coerceAtLeast(0f)
+            playerZ = spawn.posZ.toFloat()
+            playerYawDeg = spawn.rotY.toFloat()
+        }
         playerVelY = 0f
+        peakFallSpeed = 0f
+        playerHealth = maxPlayerHealth.coerceIn(50, 1000).toFloat()
+        isPlayerDead = false
+        wantedStars = 0
+        npcKills = 0
+        damageFlashTimer = 0f
+        policeOfficers.clear()
         drivingVehicleId = null
         vehicleSpeed = 0f
         isPlayerSwimming = false
+        punchTimer = 0f
+        shootTimer = 0f
         activeMissionId = null
         activeWaypointIdx = 0
         completedMissions.clear()
+        npcStates.clear()
+        return true
+    }
+
+    fun teleportToCoordinates(x: Float, y: Float, z: Float, yawDeg: Float = 0f) {
+        drivingVehicleId = null
+        vehicleSpeed = 0f
+        isPlayerSwimming = false
+        playerX = x
+        playerY = y.coerceAtLeast(0f)
+        playerZ = z
+        playerYawDeg = yawDeg
+        playerVelY = 0f
     }
 
     fun startMissionFromPhone(missionId: String): String? {
@@ -172,12 +422,13 @@ class OpenWorldRenderer(
         completedMissions.remove(m.id)
         activeMissionId = m.id
         activeWaypointIdx = 0
+        drivingVehicleId = null
+        vehicleSpeed = 0f
         playerX = m.startX.toFloat()
         playerZ = m.startZ.toFloat()
         playerY = 0f
         playerVelY = 0f
-        val msg = m.startMessage.ifBlank { "${m.title} started!" }
-        onMissionBanner(msg, false)
+        onMissionBanner(m.startMessage.ifBlank { "${m.title} started!" }, false)
         return m.title
     }
 
@@ -190,38 +441,60 @@ class OpenWorldRenderer(
     }
 
     fun summonAndEnterNearestCar(): String? {
-        val nearestCar = sceneObjects
-            .filter { it.vehicleConfirmed || it.categoryEnum == ObjectCategory.VEHICLE }
-            .minByOrNull { distSq(playerX, playerZ, it.posX.toFloat(), it.posZ.toFloat()) }
-            ?: return null
-        playerX = nearestCar.posX.toFloat()
-        playerZ = nearestCar.posZ.toFloat()
-        playerY = nearestCar.posY.toFloat()
-        playerYawDeg = nearestCar.rotY.toFloat()
-        drivingVehicleId = nearestCar.id
+        val vehicles = sceneObjects.filter { it.vehicleConfirmed || it.categoryEnum == ObjectCategory.VEHICLE }
+        if (vehicles.isEmpty()) return null
+        val nearest = vehicles.minByOrNull { obj ->
+            val st = npcStates[obj.id]
+            val cx = st?.x ?: obj.posX.toFloat()
+            val cz = st?.z ?: obj.posZ.toFloat()
+            distSq(playerX, playerZ, cx, cz)
+        } ?: return null
+        val st = npcStates[nearest.id]
+        playerX = st?.x ?: nearest.posX.toFloat()
+        playerZ = st?.z ?: nearest.posZ.toFloat()
+        playerY = st?.y ?: nearest.posY.toFloat()
+        playerYawDeg = st?.yawDeg ?: nearest.rotY.toFloat()
+        drivingVehicleId = nearest.id
         vehicleSpeed = 0f
         isPlayerSwimming = false
-        return nearestCar.name
+        return nearest.name
     }
 
+    /**
+     * Enters/exits the nearest vehicle (including stealing live AI NPC traffic cars!).
+     */
     fun toggleEnterExitVehicle(): String? {
-        if (drivingVehicleId != null) {
-            val car = sceneObjects.firstOrNull { it.id == drivingVehicleId }
-            if (car != null) {
-                playerX = car.posX.toFloat() - 2.2f
-                playerZ = car.posZ.toFloat()
-            }
+        val activeCarId = drivingVehicleId
+        if (activeCarId != null) {
+            // Leave stolen/driven car at its current runtime position
+            npcStates[activeCarId] = NpcRuntimeState(playerX, playerY, playerZ, playerYawDeg, speed = 0f)
+            playerX -= 2.2f
             drivingVehicleId = null
             vehicleSpeed = 0f
+            onEngineAudio(false, 0f)
             return null
         }
         val nearestCar = sceneObjects
             .filter { it.vehicleConfirmed || it.categoryEnum == ObjectCategory.VEHICLE }
-            .minByOrNull { distSq(playerX, playerZ, it.posX.toFloat(), it.posZ.toFloat()) }
-        if (nearestCar != null && distSq(playerX, playerZ, nearestCar.posX.toFloat(), nearestCar.posZ.toFloat()) < 36f) {
-            drivingVehicleId = nearestCar.id
+            .map { obj ->
+                val st = npcStates[obj.id]
+                val cx = st?.x ?: obj.posX.toFloat()
+                val cy = st?.y ?: obj.posY.toFloat()
+                val cz = st?.z ?: obj.posZ.toFloat()
+                val cyaw = st?.yawDeg ?: obj.rotY.toFloat()
+                Triple(obj, Triple(cx, cy, cz), cyaw)
+            }
+            .minByOrNull { (_, pos, _) -> distSq(playerX, playerZ, pos.first, pos.third) }
+
+        if (nearestCar != null && distSq(playerX, playerZ, nearestCar.second.first, nearestCar.second.third) < 42f) {
+            val (obj, pos, yaw) = nearestCar
+            drivingVehicleId = obj.id
+            playerX = pos.first
+            playerY = pos.second
+            playerZ = pos.third
+            playerYawDeg = yaw
             vehicleSpeed = 0f
-            return nearestCar.name
+            return if (obj.npcMode) "${obj.name} (Stolen!)" else obj.name
         }
         return null
     }
@@ -233,7 +506,8 @@ class OpenWorldRenderer(
         orbitDistance = when (obj.categoryEnum) {
             ObjectCategory.CHARACTER -> 5.8f
             ObjectCategory.VEHICLE -> 7.6f
-            ObjectCategory.BUILDING -> 22f
+            ObjectCategory.SPAWN -> 8.0f
+            ObjectCategory.BUILDING, ObjectCategory.BANK, ObjectCategory.HOUSE -> 22f
             else -> 11f
         }
     }
@@ -260,7 +534,7 @@ class OpenWorldRenderer(
         for (obj in sceneObjects) {
             if (obj.categoryEnum == ObjectCategory.ROAD) continue
             val ox = obj.posX.toFloat()
-            val s = obj.scale.toFloat().coerceAtLeast(0.2f)
+            val s = obj.scale.toFloat().coerceAtLeast(0.15f)
             val oy = obj.posY.toFloat() + (obj.colliderH.toFloat() * s * 0.5f)
             val oz = obj.posZ.toFloat()
             val radius = max(obj.colliderW.toFloat(), max(obj.colliderH.toFloat(), obj.colliderD.toFloat())) * s * 0.65f + 0.9f
@@ -325,29 +599,45 @@ class OpenWorldRenderer(
         val dt = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
         lastFrameNs = nowNs
         animTime += dt
+        if (punchTimer > 0f) punchTimer = (punchTimer - dt).coerceAtLeast(0f)
+        if (shootTimer > 0f) shootTimer = (shootTimer - dt).coerceAtLeast(0f)
+        if (crashCooldown > 0f) crashCooldown = (crashCooldown - dt).coerceAtLeast(0f)
+        if (brakeCooldown > 0f) brakeCooldown = (brakeCooldown - dt).coerceAtLeast(0f)
 
+        // Realistic open-world 24-minute = 24-hour cycle (1 real minute = 1 game hour at 1.0x!)
         if (autoCycle) {
-            cycleTimer += dt * cycleSpeed
-            if (cycleTimer > 12f) {
-                cycleTimer = 0f
-                skyPhase = when (skyPhase) {
-                    SkyPhase.DAY -> SkyPhase.AFTERNOON
-                    SkyPhase.AFTERNOON -> SkyPhase.NIGHT
-                    SkyPhase.NIGHT -> SkyPhase.DAY
-                }
+            timeOfDayHours = (timeOfDayHours + (dt / 60f) * cycleSpeed) % 24f
+            skyPhase = when {
+                timeOfDayHours in 6.5f..16.2f -> SkyPhase.DAY
+                timeOfDayHours in 16.2f..19.5f || timeOfDayHours in 5.0f..6.5f -> SkyPhase.AFTERNOON
+                else -> SkyPhase.NIGHT
             }
         }
 
+        if (isLobbyPreview) {
+            onEngineAudio(false, 0f)
+            drawStartLobbyScene()
+            return
+        }
+
+        if (damageFlashTimer > 0f) damageFlashTimer = (damageFlashTimer - dt).coerceAtLeast(0f)
         if (isPlaytest) {
-            stepPlaytestSimulation(dt)
+            if (!isPlayerDead) {
+                stepPlaytestSimulation(dt)
+                stepNpcTrafficAndPeds(dt)
+                stepPoliceWantedAi(dt)
+            } else {
+                onEngineAudio(false, 0f)
+            }
         } else {
             activeAnim = previewAnim
+            onEngineAudio(false, 0f)
         }
 
         updateCamera()
         extractFrustumPlanes(vpMatrix)
 
-        val atm = atmosphereFor(skyPhase)
+        val atm = atmosphereForHour(timeOfDayHours)
         GLES20.glClearColor(atm.fogR, atm.fogG, atm.fogB, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
@@ -360,8 +650,11 @@ class OpenWorldRenderer(
 
         val objectsByChunk = HashMap<Pair<Int, Int>, MutableList<SceneObject>>()
         for (obj in sceneObjects) {
-            val cx = floor(obj.posX.toFloat() / CHUNK_SIZE).toInt()
-            val cz = floor(obj.posZ.toFloat() / CHUNK_SIZE).toInt()
+            val st = npcStates[obj.id]
+            val ox = if (isPlaytest && st != null) st.x else obj.posX.toFloat()
+            val oz = if (isPlaytest && st != null) st.z else obj.posZ.toFloat()
+            val cx = floor(ox / CHUNK_SIZE).toInt()
+            val cz = floor(oz / CHUNK_SIZE).toInt()
             objectsByChunk.getOrPut(cx to cz) { ArrayList() }.add(obj)
         }
 
@@ -385,16 +678,14 @@ class OpenWorldRenderer(
                 if (inRadius) loadedCount++
                 if (inRadius && !visible) culledCount++
 
-                chunkStatuses.add(
-                    ChunkStatus(cx, cz, inRadius, visible, objs.size)
-                )
+                chunkStatuses.add(ChunkStatus(cx, cz, inRadius, visible, objs.size))
 
                 if (visible) {
-                    drawGroundChunk(minX, minZ, cx, cz, atm)
+                    drawGrassGroundChunk(minX, minZ, cx, cz, atm)
                     renderedTris += 2
 
                     for (obj in objs) {
-                        val isSelected = obj.id == selectedObjectId
+                        val isSelected = !isPlaytest && obj.id == selectedObjectId
                         val tris = drawSceneObject(obj, atm, isSelected)
                         renderedObjects++
                         renderedTris += tris
@@ -403,9 +694,54 @@ class OpenWorldRenderer(
             }
         }
 
-        drawMissions(atm)
+        // In Playtest mode, always draw the player's own articulated hero avatar if not driving!
+        if (isPlaytest && drivingVehicleId == null) {
+            val heroObj = sceneObjects.firstOrNull { it.categoryEnum == ObjectCategory.CHARACTER && !it.npcMode }
+                ?: SceneObject(id = "__player__", name = "Player", category = ObjectCategory.CHARACTER.name, colorHex = "#00E5FF")
+            val heroMesh = heroObj.customObjPath?.let { getOrLoadCustomObj(it) }
+            drawCharacter(
+                obj = heroObj,
+                px = playerX, py = playerY, pz = playerZ, ry = playerYawDeg,
+                s = heroObj.scale.toFloat().coerceIn(0.001f, 100000f),
+                rgb = parseColorRgb(heroObj.colorHex),
+                isSelected = false,
+                anim = activeAnim,
+                customMesh = heroMesh
+            )
+            renderedTris += 260
+        }
 
-        // Capture snapshot if requested by AI Auto-Rig or AI Car Enhance
+        // Draw active chasing Police Officers (1-to-5 star Wanted system!)
+        if (isPlaytest && policeOfficers.isNotEmpty()) {
+            val customPolMesh = policeModelPath?.takeIf { it.isNotBlank() }?.let { getOrLoadCustomObj(it) }
+            val policeObjTemplate = SceneObject(
+                id = "__police__",
+                name = "Police Officer",
+                category = ObjectCategory.CHARACTER.name,
+                colorHex = "#1D4ED8"
+            )
+            for (p in policeOfficers) {
+                drawCharacter(
+                    obj = policeObjTemplate,
+                    px = p.x, py = 0f, pz = p.z, ry = p.yawDeg,
+                    s = 1.0f,
+                    rgb = floatArrayOf(0.11f, 0.25f, 0.65f),
+                    isSelected = false,
+                    anim = if (p.moving) CharacterAnim.RUN else CharacterAnim.SHOOT,
+                    customMesh = customPolMesh
+                )
+                // Flashing red/blue police siren shoulder badge
+                val redOn = sin(animTime * 16f + p.id) > 0f
+                drawLitBox(
+                    p.x, 1.98f, p.z, 0.28f, 0.14f, 0.18f, p.yawDeg,
+                    if (redOn) 1f else 0.1f, 0.1f, if (redOn) 0.15f else 1f, 1f, 0.9f, 1.2f
+                )
+                renderedTris += 260
+            }
+        }
+
+        drawMissions()
+
         val snapshotCb = pendingSnapshotCallback.getAndSet(null)
         if (snapshotCb != null) {
             snapshotCb(captureViewportBitmap())
@@ -417,7 +753,33 @@ class OpenWorldRenderer(
             currentFps = (fpsFrameCount / elapsed).toInt().coerceIn(1, 120)
             fpsFrameCount = 0
             fpsLastReportNs = nowNs
+
             val carName = drivingVehicleId?.let { id -> sceneObjects.firstOrNull { it.id == id }?.name }
+            val entities = ArrayList<MapEntityDot>(sceneObjects.size + missions.size + policeOfficers.size)
+            for (o in sceneObjects) {
+                val st = npcStates[o.id]
+                val ex = st?.x ?: o.posX.toFloat()
+                val ez = st?.z ?: o.posZ.toFloat()
+                when {
+                    o.categoryEnum == ObjectCategory.BANK -> entities.add(MapEntityDot(ex, ez, "BANK", o.name))
+                    o.actsAsSafeHouse -> entities.add(MapEntityDot(ex, ez, "HOUSE", o.name))
+                    o.categoryEnum == ObjectCategory.VEHICLE || o.vehicleConfirmed -> {
+                        if (o.id != drivingVehicleId) entities.add(MapEntityDot(ex, ez, "VEHICLE", o.name))
+                    }
+                    o.categoryEnum == ObjectCategory.CHARACTER && o.npcMode && (st?.alive != false) -> {
+                        entities.add(MapEntityDot(ex, ez, "NPC", o.name))
+                    }
+                }
+            }
+            for (m in missions) {
+                if (m.id !in completedMissions) {
+                    entities.add(MapEntityDot(m.startX.toFloat(), m.startZ.toFloat(), "MISSION", m.title))
+                }
+            }
+            for (p in policeOfficers) {
+                entities.add(MapEntityDot(p.x, p.z, "POLICE", "Police"))
+            }
+
             onTelemetry(
                 EngineTelemetry(
                     fps = currentFps,
@@ -429,11 +791,23 @@ class OpenWorldRenderer(
                     playerX = playerX,
                     playerY = playerY,
                     playerZ = playerZ,
+                    playerYawDeg = playerYawDeg,
                     cameraYawDeg = orbitYawDeg,
+                    timeOfDayHours = timeOfDayHours,
                     activeAnim = activeAnim,
                     drivingVehicleName = carName,
                     vehicleSpeedKmh = abs(vehicleSpeed * 3.6f).toInt(),
                     isSwimming = isPlayerSwimming,
+                    health = playerHealth.toInt().coerceIn(0, maxPlayerHealth.coerceAtLeast(50)),
+                    maxHealth = maxPlayerHealth.coerceAtLeast(50),
+                    isDead = isPlayerDead,
+                    wantedStars = wantedStars,
+                    activePoliceCount = policeOfficers.size,
+                    npcKills = npcKills,
+                    gpsTargetX = gpsTargetX,
+                    gpsTargetZ = gpsTargetZ,
+                    gpsTargetLabel = gpsTargetLabel,
+                    mapEntities = entities,
                     activeMissionId = activeMissionId,
                     activeWaypointIdx = activeWaypointIdx,
                     completedMissionIds = completedMissions.toSet(),
@@ -457,30 +831,43 @@ class OpenWorldRenderer(
         val currentCar = drivingVehicleId?.let { id -> sceneObjects.firstOrNull { it.id == id } }
         if (currentCar != null) {
             val profile = currentCar.vehicleProfile
-            val throttle = joyY
+            val throttle = if (wantsBrake) -1.2f else joyY
             val maxSpd = if (wantsTurbo) profile.maxSpeed * 1.45f else profile.maxSpeed
             vehicleSpeed += throttle * profile.acceleration * dt
-            vehicleSpeed *= (1f - (1.8f * dt)).coerceIn(0.6f, 1f)
+            if (wantsBrake && abs(vehicleSpeed) > 3f && brakeCooldown <= 0f) {
+                onSoundEvent(SoundSlot.BRAKE)
+                brakeCooldown = 0.8f
+            }
+            val drag = if (wantsBrake) 4.2f else 1.7f
+            vehicleSpeed *= (1f - (drag * dt)).coerceIn(0.45f, 1f)
             vehicleSpeed = vehicleSpeed.coerceIn(-maxSpd * 0.45f, maxSpd)
 
             vehicleSteerDeg = (-joyX * profile.steeringMaxDeg)
-            val turnRate = (vehicleSpeed * 0.085f) * (-joyX) * 65f * dt
-            val nextYaw = (playerYawDeg + turnRate)
-            playerYawDeg = nextYaw
+            val turnRate = (vehicleSpeed * 0.085f) * (-joyX) * 68f * dt
+            playerYawDeg += turnRate
 
             val carYawRad = Math.toRadians(playerYawDeg.toDouble()).toFloat()
             val nextX = playerX + sin(carYawRad) * vehicleSpeed * dt
             val nextZ = playerZ + cos(carYawRad) * vehicleSpeed * dt
             if (!hitsSolidCollider(nextX, nextZ, 1.3f, excludeId = currentCar.id)) {
-                playerX = nextX.coerceIn(-55f, 55f)
-                playerZ = nextZ.coerceIn(-55f, 55f)
+                playerX = nextX.coerceIn(-58f, 58f)
+                playerZ = nextZ.coerceIn(-58f, 58f)
             } else {
+                if (abs(vehicleSpeed) > 3.5f && crashCooldown <= 0f) {
+                    onSoundEvent(SoundSlot.CRASH)
+                    if (abs(vehicleSpeed) > 9f) {
+                        applyDamage((abs(vehicleSpeed) - 6f) * 1.4f)
+                    }
+                    crashCooldown = 0.65f
+                }
                 vehicleSpeed *= -0.25f
             }
             wheelSpinRad += (vehicleSpeed / profile.wheelRadius.coerceAtLeast(0.2f)) * dt
+            onEngineAudio(true, abs(vehicleSpeed) / maxSpd.coerceAtLeast(1f))
             isPlayerSwimming = false
             activeAnim = CharacterAnim.CROUCH
         } else {
+            onEngineAudio(false, 0f)
             val waterObj = findWaterAt(playerX, playerZ)
             val waterSurfaceY = waterObj?.let {
                 it.posY.toFloat() + (it.colliderH.toFloat() * it.scale.toFloat().coerceAtLeast(0.001f) * 0.6f)
@@ -488,21 +875,24 @@ class OpenWorldRenderer(
             val inWater = waterSurfaceY != null && playerY <= (waterSurfaceY + 0.55f)
             isPlayerSwimming = inWater
 
-            val speed = if (inWater) {
+            val targetSpeed = if (inWater) {
                 if (wantsRun) 6.6f else 4.5f
             } else {
                 if (wantsRun) 11.5f else if (wantsCrouch) 3.2f else 6.8f
             }
+            smoothSpeed += ((mag * targetSpeed) - smoothSpeed) * (10f * dt).coerceIn(0f, 1f)
+
             if (mag > 0.08f) {
                 val nx = moveX / mag
                 val nz = moveZ / mag
-                val nextX = playerX + nx * speed * mag * dt
-                val nextZ = playerZ + nz * speed * mag * dt
+                val nextX = playerX + nx * smoothSpeed * dt
+                val nextZ = playerZ + nz * smoothSpeed * dt
                 if (!hitsSolidCollider(nextX, nextZ, 0.55f)) {
-                    playerX = nextX.coerceIn(-55f, 55f)
-                    playerZ = nextZ.coerceIn(-55f, 55f)
+                    playerX = nextX.coerceIn(-58f, 58f)
+                    playerZ = nextZ.coerceIn(-58f, 58f)
                 }
-                playerYawDeg = Math.toDegrees(atan2(nx.toDouble(), nz.toDouble())).toFloat()
+                val targetYaw = Math.toDegrees(atan2(nx.toDouble(), nz.toDouble())).toFloat()
+                playerYawDeg = lerpAngleDeg(playerYawDeg, targetYaw, (12f * dt).coerceIn(0f, 1f))
             }
 
             if (inWater && waterSurfaceY != null) {
@@ -520,14 +910,25 @@ class OpenWorldRenderer(
                     wantsJump = false
                 }
                 playerVelY -= 21f * dt
+                if (playerVelY < peakFallSpeed) peakFallSpeed = playerVelY
                 playerY += playerVelY * dt
                 if (playerY <= 0f) {
+                    // Realistic Fall Damage when landing hard from high drop!
+                    if (peakFallSpeed < -11.5f) {
+                        val fallDmg = (-peakFallSpeed - 10.5f) * 6.5f
+                        applyDamage(fallDmg)
+                        onSoundEvent(SoundSlot.CRASH)
+                        onMissionBanner("Fall damage -${fallDmg.toInt()} HP!", false)
+                    }
+                    peakFallSpeed = 0f
                     playerY = 0f
                     playerVelY = 0f
                 }
             }
 
             activeAnim = when {
+                punchTimer > 0f -> CharacterAnim.PUNCH
+                shootTimer > 0f -> CharacterAnim.SHOOT
                 inWater -> CharacterAnim.SWIM
                 playerY > 0.15f -> CharacterAnim.JUMP
                 wantsCrouch -> CharacterAnim.CROUCH
@@ -539,6 +940,133 @@ class OpenWorldRenderer(
         }
 
         checkMissionTriggers()
+    }
+
+    /**
+     * Live AI loop for NPC Traffic Cars (stops smoothly if player or another car blocks ahead!)
+     * and NPC Pedestrians (walks waypoints with smooth turning & animations).
+     */
+    private fun stepNpcTrafficAndPeds(dt: Float) {
+        val npcObjects = sceneObjects.filter { it.npcMode && it.id != drivingVehicleId }
+        for (obj in npcObjects) {
+            val wps = obj.parsedNpcWaypoints
+            if (wps.isEmpty()) continue
+            val st = npcStates.getOrPut(obj.id) {
+                NpcRuntimeState(obj.posX.toFloat(), obj.posY.toFloat(), obj.posZ.toFloat(), obj.rotY.toFloat())
+            }
+            val wp = wps[st.waypointIdx % wps.size]
+            val dx = wp.x - st.x
+            val dz = wp.z - st.z
+            val dist = sqrt(dx * dx + dz * dz)
+
+            if (dist < 1.8f) {
+                st.waypointIdx = (st.waypointIdx + 1) % wps.size
+                st.moving = false
+                continue
+            }
+
+            val dirX = dx / dist.coerceAtLeast(0.01f)
+            val dirZ = dz / dist.coerceAtLeast(0.01f)
+
+            val isCar = obj.vehicleConfirmed || obj.categoryEnum == ObjectCategory.VEHICLE
+            val blocked = if (isCar) {
+                isTrafficBlockedAhead(obj.id, st.x, st.z, dirX, dirZ)
+            } else {
+                distSq(st.x + dirX * 1.4f, st.z + dirZ * 1.4f, playerX, playerZ) < 2.2f
+            }
+
+            val maxSpeed = if (isCar) 7.5f else 2.2f
+            val targetSpd = if (blocked) 0f else maxSpeed
+            val accel = if (blocked) 9f else 3.5f
+            st.speed += (targetSpd - st.speed) * (accel * dt).coerceIn(0f, 1f)
+
+            if (st.speed > 0.12f) {
+                st.x += dirX * st.speed * dt
+                st.z += dirZ * st.speed * dt
+                val desiredYaw = Math.toDegrees(atan2(dirX.toDouble(), dirZ.toDouble())).toFloat()
+                st.yawDeg = lerpAngleDeg(st.yawDeg, desiredYaw, (5f * dt).coerceIn(0f, 1f))
+                if (isCar) {
+                    st.wheelSpin += (st.speed / obj.vehicleProfile.wheelRadius.coerceAtLeast(0.25f)) * dt
+                }
+                st.moving = true
+            } else {
+                st.moving = false
+            }
+            if (st.hitFlash > 0f) st.hitFlash = (st.hitFlash - dt).coerceAtLeast(0f)
+        }
+    }
+
+    /** Dynamic 1★-to-5★ Police Wanted AI: spawns & swarms toward the player. */
+    private fun stepPoliceWantedAi(dt: Float) {
+        if (!policeEnabled || wantedStars <= 0) {
+            policeOfficers.clear()
+            return
+        }
+        val desiredCount = when (wantedStars) {
+            1 -> 2
+            2 -> 4
+            3 -> 6
+            4 -> 9
+            else -> 14
+        }
+        while (policeOfficers.size < desiredCount) {
+            val ang = (nextPoliceId * 1.15f) + animTime
+            val dist = 16f + (nextPoliceId % 3) * 5f
+            val sx = (playerX + cos(ang) * dist).coerceIn(-55f, 55f)
+            val sz = (playerZ + sin(ang) * dist).coerceIn(-55f, 55f)
+            policeOfficers.add(PoliceOfficer(nextPoliceId++, sx, sz, 0f))
+        }
+
+        val speed = 4.2f + wantedStars * 0.55f
+        val dps = 3.5f + wantedStars * 2.1f
+
+        for (p in policeOfficers) {
+            val dx = playerX - p.x
+            val dz = playerZ - p.z
+            val d = sqrt(dx * dx + dz * dz).coerceAtLeast(0.01f)
+            p.yawDeg = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+            p.flashTimer += dt
+
+            if (d > 5.8f) {
+                p.x += (dx / d) * speed * dt
+                p.z += (dz / d) * speed * dt
+                p.moving = true
+            } else {
+                p.moving = false
+                p.shootCooldown -= dt
+                if (p.shootCooldown <= 0f) {
+                    p.shootCooldown = (1.15f - wantedStars * 0.14f).coerceAtLeast(0.35f)
+                    onSoundEvent(SoundSlot.GUNSHOT)
+                    applyDamage(dps)
+                }
+            }
+        }
+    }
+
+    /** Traffic rule: stop cleanly if player OR any other vehicle is ahead within braking cone. */
+    private fun isTrafficBlockedAhead(selfId: String, x: Float, z: Float, dirX: Float, dirZ: Float): Boolean {
+        val probeX = x + dirX * 5.2f
+        val probeZ = z + dirZ * 5.2f
+        // Player standing in front
+        if (distSq(playerX, playerZ, probeX, probeZ) < 16f || distSq(playerX, playerZ, x + dirX * 3.0f, z + dirZ * 3.0f) < 9f) {
+            return true
+        }
+        // Another car queued directly ahead
+        for (other in sceneObjects) {
+            if (other.id == selfId) continue
+            if (!other.vehicleConfirmed && other.categoryEnum != ObjectCategory.VEHICLE) continue
+            val ost = npcStates[other.id]
+            val ox = if (other.id == drivingVehicleId) playerX else ost?.x ?: other.posX.toFloat()
+            val oz = if (other.id == drivingVehicleId) playerZ else ost?.z ?: other.posZ.toFloat()
+            val relX = ox - x
+            val relZ = oz - z
+            val forwardDot = relX * dirX + relZ * dirZ
+            val lateral = abs(relX * -dirZ + relZ * dirX)
+            if (forwardDot in 1.2f..8.2f && lateral < 2.8f) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun findWaterAt(x: Float, z: Float): SceneObject? {
@@ -558,7 +1086,7 @@ class OpenWorldRenderer(
         val active = activeMissionId?.let { id -> missions.firstOrNull { it.id == id } }
         if (active == null) {
             for (m in missions) {
-                if (m.id in completedMissions) continue
+                if (!m.autoTrigger || m.id in completedMissions) continue
                 if (distSq(playerX, playerZ, m.startX.toFloat(), m.startZ.toFloat()) < 20f) {
                     activeMissionId = m.id
                     activeWaypointIdx = 0
@@ -573,18 +1101,22 @@ class OpenWorldRenderer(
         if (wps.isEmpty()) {
             completedMissions.add(active.id)
             activeMissionId = null
-            onMissionBanner(active.finishMessage.ifBlank { "Mission Complete!" }, true)
+            onMissionReward(active.rewardPoints.toInt())
+            onMissionWin(active.title, active.rewardPoints.toInt())
+            onMissionBanner(active.finishMessage.ifBlank { "Mission Complete! +$${active.rewardPoints}" }, true)
             return
         }
         val target = wps.getOrNull(activeWaypointIdx) ?: return
-        val r = target.radius.coerceAtLeast(2.2f)
+        val r = target.radius.coerceAtLeast(2.4f)
         if (distSq(playerX, playerZ, target.x, target.z) <= r * r) {
             if (activeWaypointIdx + 1 >= wps.size) {
                 completedMissions.add(active.id)
                 activeMissionId = null
-                onMissionBanner(active.finishMessage.ifBlank { "Mission Complete! +${active.rewardPoints}" }, true)
+                onMissionReward(active.rewardPoints.toInt())
+                onMissionWin(active.title, active.rewardPoints.toInt())
+                onMissionBanner(active.finishMessage.ifBlank { "Mission Complete! +$${active.rewardPoints}" }, true)
             } else {
-                val msg = target.message.ifBlank { "Waypoint ${activeWaypointIdx + 1}/${wps.size} cleared!" }
+                val msg = target.message.ifBlank { "Checkpoint ${activeWaypointIdx + 1}/${wps.size} cleared!" }
                 activeWaypointIdx++
                 onMissionBanner(msg, false)
             }
@@ -594,7 +1126,13 @@ class OpenWorldRenderer(
     private fun hitsSolidCollider(x: Float, z: Float, radius: Float, excludeId: String? = null): Boolean {
         for (obj in sceneObjects) {
             if (!obj.colliderEnabled || obj.id == excludeId || obj.actsAsWater) continue
-            if (obj.categoryEnum == ObjectCategory.ROAD || obj.categoryEnum == ObjectCategory.CHARACTER || obj.categoryEnum == ObjectCategory.RAMP) continue
+            if (obj.categoryEnum == ObjectCategory.ROAD ||
+                obj.categoryEnum == ObjectCategory.CHARACTER ||
+                obj.categoryEnum == ObjectCategory.SPAWN ||
+                obj.categoryEnum == ObjectCategory.RAMP ||
+                obj.categoryEnum == ObjectCategory.BANK ||
+                obj.categoryEnum == ObjectCategory.HOUSE
+            ) continue
             val s = obj.scale.toFloat().coerceAtLeast(0.001f)
             val hw = obj.colliderW.toFloat() * s * 0.5f + radius
             val hd = obj.colliderD.toFloat() * s * 0.5f + radius
@@ -607,9 +1145,9 @@ class OpenWorldRenderer(
 
     private fun updateCamera() {
         val targetX = if (isPlaytest) playerX else focusX
-        val targetY = if (isPlaytest) (playerY + if (drivingVehicleId != null) 2.2f else 2.0f) else focusY
+        val targetY = if (isPlaytest) (playerY + if (drivingVehicleId != null) 2.2f else 1.85f) else focusY
         val targetZ = if (isPlaytest) playerZ else focusZ
-        val dist = if (isPlaytest) (if (drivingVehicleId != null) 11.5f else 8.8f) else orbitDistance
+        val dist = if (isPlaytest) (if (drivingVehicleId != null) 11.2f else 8.4f) else orbitDistance
 
         val yawRad = Math.toRadians(orbitYawDeg.toDouble()).toFloat()
         val pitchRad = Math.toRadians(orbitPitchDeg.coerceIn(6f, 75f).toDouble()).toFloat()
@@ -650,6 +1188,101 @@ class OpenWorldRenderer(
         GLES20.glDepthMask(true)
     }
 
+    private fun drawStartLobbyScene() {
+        val atm = atmosphereForHour(timeOfDayHours)
+        GLES20.glClearColor(0.03f, 0.06f, 0.13f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+
+        // 1. Draw full-screen background image (uploaded image OR current skybox fallback)
+        val bgTex = resolveLobbyBgTexture()
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthMask(false)
+        GLES20.glUseProgram(skyProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, bgTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(skyProgram, "uTexture"), 0)
+        val hasCustomBg = !lobbyBgPath.isNullOrBlank() && File(lobbyBgPath!!).exists()
+        if (hasCustomBg) {
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(skyProgram, "uTint"), 1f, 1f, 1f)
+        } else {
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(skyProgram, "uTint"), atm.skyTintR * 0.8f, atm.skyTintG * 0.85f, atm.skyTintB * 0.95f)
+        }
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(skyProgram, "uMVPMatrix"), 1, false, identityMatrix, 0)
+        val posLoc = GLES20.glGetAttribLocation(skyProgram, "aPosition")
+        val uvLoc = GLES20.glGetAttribLocation(skyProgram, "aTexCoord")
+        GLES20.glEnableVertexAttribArray(posLoc)
+        GLES20.glEnableVertexAttribArray(uvLoc)
+        lobbyQuadVerts.position(0)
+        lobbyQuadUvs.position(0)
+        GLES20.glVertexAttribPointer(posLoc, 3, GLES20.GL_FLOAT, false, 0, lobbyQuadVerts)
+        GLES20.glVertexAttribPointer(uvLoc, 2, GLES20.GL_FLOAT, false, 0, lobbyQuadUvs)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
+        GLES20.glDisableVertexAttribArray(posLoc)
+        GLES20.glDisableVertexAttribArray(uvLoc)
+        GLES20.glDepthMask(true)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+
+        // 2. Position studio camera facing the hero for 360-degree Free-Fire-style rotation
+        camPos[0] = 0f
+        camPos[1] = 1.25f
+        camPos[2] = 3.55f
+        Matrix.setLookAtM(viewMatrix, 0, camPos[0], camPos[1], camPos[2], 0f, 0.92f, 0f, 0f, 1f, 0f)
+        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+
+        val studioAtm = atm.copy(
+            sunX = 0.45f, sunY = 0.72f, sunZ = 0.55f,
+            lightR = 1.0f, lightG = 0.98f, lightB = 0.94f,
+            ambSkyR = 0.48f, ambSkyG = 0.54f, ambSkyB = 0.64f,
+            ambGndR = 0.25f, ambGndG = 0.28f, ambGndB = 0.34f,
+            fogScale = 0.0f
+        )
+        setupLitUniforms(studioAtm)
+
+        // 3. Draw glowing circular lobby pedestal under character
+        drawLitMesh(cylinderMesh, 0f, -0.06f, 0f, 0f, 0f, 0f, 1.05f, 0.12f, 1.05f, 0.09f, 0.13f, 0.22f, 1f, 0.6f, 0.05f)
+        drawLitMesh(cylinderMesh, 0f, -0.01f, 0f, 0f, 0f, 0f, 1.12f, 0.03f, 1.12f, 0.0f, 0.88f, 1.0f, 1f, 0.9f, 0.75f)
+
+        // 4. Draw player's 3D Hero Character rotating 360° via lobbyYawDeg (zero skeleton lines!)
+        val heroObj = sceneObjects.firstOrNull { it.categoryEnum == ObjectCategory.CHARACTER && !it.npcMode }
+            ?: SceneObject(id = "__lobby_hero__", name = "Hero", category = ObjectCategory.CHARACTER.name, colorHex = "#00E5FF")
+        val heroMesh = heroObj.customObjPath?.let { getOrLoadCustomObj(it) }
+        val prevShowRig = showRigOverlay
+        showRigOverlay = false
+        drawCharacter(
+            obj = heroObj,
+            px = 0f, py = 0.0f, pz = 0f,
+            ry = lobbyYawDeg,
+            s = 1.0f,
+            rgb = parseColorRgb(heroObj.colorHex),
+            isSelected = false,
+            anim = CharacterAnim.IDLE,
+            customMesh = heroMesh
+        )
+        showRigOverlay = prevShowRig
+    }
+
+    private fun resolveLobbyBgTexture(): Int {
+        val path = lobbyBgPath
+        if (!path.isNullOrBlank()) {
+            val cached = customSkyTexIds[path]
+            if (cached != null) return cached
+            if (path !in loadedCustomPaths) {
+                loadedCustomPaths.add(path)
+                val file = File(path)
+                if (file.exists()) {
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                    if (bmp != null) {
+                        val tid = uploadBitmapTexture(bmp)
+                        bmp.recycle()
+                        customSkyTexIds[path] = tid
+                        return tid
+                    }
+                }
+            }
+        }
+        return resolveSkyTexture(skyPhase)
+    }
+
     private fun resolveSkyTexture(phase: SkyPhase): Int {
         val customPath = customSkyPaths[phase]
         if (!customPath.isNullOrBlank()) {
@@ -687,23 +1320,35 @@ class OpenWorldRenderer(
         GLES20.glUniform3f(GLES20.glGetUniformLocation(litProgram, "uCameraPos"), camPos[0], camPos[1], camPos[2])
     }
 
-    private fun drawGroundChunk(minX: Float, minZ: Float, cx: Int, cz: Int, atm: Atmosphere) {
+    /** Lush green grass ground chunk (clean open world with zero default city buildings!). */
+    private fun drawGrassGroundChunk(minX: Float, minZ: Float, cx: Int, cz: Int, atm: Atmosphere) {
         val even = ((cx + cz) and 1) == 0
-        val baseR = atm.groundR * (if (even) 1.0f else 0.90f)
-        val baseG = atm.groundG * (if (even) 1.0f else 0.90f)
-        val baseB = atm.groundB * (if (even) 1.0f else 0.92f)
-        drawLitBox(minX + CHUNK_SIZE * 0.5f, -0.15f, minZ + CHUNK_SIZE * 0.5f, CHUNK_SIZE, 0.15f, CHUNK_SIZE, 0f, baseR, baseG, baseB, 1f, 0.08f, 0f)
+        val baseR = atm.grassR * (if (even) 1.0f else 0.90f)
+        val baseG = atm.grassG * (if (even) 1.0f else 0.93f)
+        val baseB = atm.grassB * (if (even) 1.0f else 0.88f)
+        drawLitBox(minX + CHUNK_SIZE * 0.5f, -0.15f, minZ + CHUNK_SIZE * 0.5f, CHUNK_SIZE, 0.15f, CHUNK_SIZE, 0f, baseR, baseG, baseB, 1f, 0.04f, 0f)
     }
 
     private fun drawSceneObject(obj: SceneObject, atm: Atmosphere, isSelected: Boolean): Int {
-        val isDrivingThis = isPlaytest && obj.id == drivingVehicleId
-        val isHeroInPlaytest = isPlaytest && obj.categoryEnum == ObjectCategory.CHARACTER && obj.id == sceneObjects.firstOrNull { it.categoryEnum == ObjectCategory.CHARACTER }?.id
-        if (isHeroInPlaytest && drivingVehicleId != null) return 0
+        // SPAWN POINT is strictly Editor/Dev only — NEVER rendered during Playtest/Game mode!
+        if (obj.categoryEnum == ObjectCategory.SPAWN) {
+            if (isPlaytest) return 0
+            drawSpawnBeacon(obj.posX.toFloat(), obj.posY.toFloat(), obj.posZ.toFloat(), obj.scale.toFloat().coerceIn(0.4f, 5f))
+            if (isSelected) {
+                drawWireBox(obj.posX.toFloat(), obj.posY.toFloat(), obj.posZ.toFloat(), 2.6f, 2.6f, 2.6f, obj.rotY.toFloat(), 0f, 0.9f, 1f, 0.95f)
+            }
+            return 24
+        }
 
-        val px = if (isDrivingThis || isHeroInPlaytest) playerX else obj.posX.toFloat()
-        val py = if (isHeroInPlaytest) playerY else obj.posY.toFloat()
-        val pz = if (isDrivingThis || isHeroInPlaytest) playerZ else obj.posZ.toFloat()
-        val ry = if (isDrivingThis || isHeroInPlaytest) playerYawDeg else obj.rotY.toFloat()
+        val isDrivingThis = isPlaytest && obj.id == drivingVehicleId
+        val isPlayerAvatar = isPlaytest && obj.categoryEnum == ObjectCategory.CHARACTER && !obj.npcMode
+        if (isPlayerAvatar) return 0 // Rendered explicitly at player runtime coords above
+
+        val st = if (isPlaytest) npcStates[obj.id] else null
+        val px = if (isDrivingThis) playerX else st?.x ?: obj.posX.toFloat()
+        val py = if (isDrivingThis) playerY else st?.y ?: obj.posY.toFloat()
+        val pz = if (isDrivingThis) playerZ else st?.z ?: obj.posZ.toFloat()
+        val ry = if (isDrivingThis) playerYawDeg else st?.yawDeg ?: obj.rotY.toFloat()
         val s = obj.scale.toFloat().coerceIn(0.001f, 100000f)
         val rgb = parseColorRgb(obj.colorHex)
 
@@ -715,16 +1360,20 @@ class OpenWorldRenderer(
             obj.actsAsWater -> {
                 if (customMesh != null) {
                     val waveY = sin(animTime * 2.2f + px * 0.1f) * 0.06f * s.coerceAtMost(4f)
-                    drawLitMesh(
-                        customMesh, px, py + waveY, pz, 0f, ry, 0f,
-                        s, s, s,
-                        0.06f, 0.68f, 0.94f, 0.68f, 1.0f, 0.22f
-                    )
+                    drawLitMesh(customMesh, px, py + waveY, pz, 0f, ry, 0f, s, s, s, 0.06f, 0.68f, 0.94f, 0.68f, 1.0f, 0.22f)
                     tris += customMesh.vertexCount / 3
                 } else {
                     drawWater(obj, px, py, pz, ry, s, rgb, atm)
                     tris += 36
                 }
+            }
+            obj.categoryEnum == ObjectCategory.BANK -> {
+                drawBank(px, py, pz, ry, s, atm)
+                tris += 160
+            }
+            obj.actsAsSafeHouse && customMesh == null -> {
+                drawSafeHouse(obj, px, py, pz, ry, s, rgb, atm)
+                tris += 110
             }
             customMesh != null && !obj.vehicleConfirmed && obj.categoryEnum != ObjectCategory.CHARACTER -> {
                 drawCustomMesh(customMesh, px, py, pz, ry, s, rgb[0], rgb[1], rgb[2], 0.35f)
@@ -739,12 +1388,28 @@ class OpenWorldRenderer(
                 tris += 96
             }
             obj.vehicleConfirmed || obj.categoryEnum == ObjectCategory.VEHICLE -> {
-                drawVehicle(obj, px, py, pz, ry, s, rgb, atm, isDrivingThis, customMesh)
+                val spin = if (isDrivingThis) wheelSpinRad else st?.wheelSpin ?: 0f
+                drawVehicle(obj, px, py, pz, ry, s, rgb, atm, isDrivingThis, spin, customMesh)
                 tris += 240
             }
             obj.categoryEnum == ObjectCategory.CHARACTER -> {
-                drawCharacter(obj, px, py, pz, ry, s, rgb, atm, isSelected, customMesh)
-                tris += 160
+                val isAlive = st?.alive != false
+                val npcRgb = if (st != null && st.hitFlash > 0f) floatArrayOf(1f, 0.2f, 0.2f) else rgb
+                val npcAnim = when {
+                    !isAlive -> CharacterAnim.CROUCH
+                    isPlaytest && obj.npcMode && st?.moving == true -> CharacterAnim.RUN
+                    isPlaytest -> CharacterAnim.IDLE
+                    isSelected -> activeAnim
+                    else -> CharacterAnim.IDLE
+                }
+                if (isAlive) {
+                    drawCharacter(obj, px, py, pz, ry, s, npcRgb, isSelected, npcAnim, customMesh)
+                    tris += 260
+                } else {
+                    // Fallen knocked-out NPC flat on the ground
+                    drawLitBox(px, 0.16f, pz, 0.55f * s, 0.28f * s, 1.55f * s, ry, rgb[0] * 0.65f, rgb[1] * 0.65f, rgb[2] * 0.65f, 1f, 0.1f, 0f)
+                    tris += 12
+                }
             }
             obj.categoryEnum == ObjectCategory.RAMP -> {
                 drawLitMesh(rampMesh, px, py, pz, 0f, ry, 0f, 5f * s, 2.2f * s, 7f * s, rgb[0], rgb[1], rgb[2], 1f, 0.2f, 0.08f)
@@ -760,15 +1425,18 @@ class OpenWorldRenderer(
             }
         }
 
-        if (showColliders && obj.colliderEnabled) {
-            drawWireBox(
-                px, py, pz,
-                obj.colliderW.toFloat() * s,
-                obj.colliderH.toFloat() * s,
-                obj.colliderD.toFloat() * s,
-                ry,
-                0f, 0.90f, 0.46f, 0.72f
-            )
+        // Draw NPC waypoint path in Editor mode only!
+        if (!isPlaytest && isSelected && obj.parsedNpcWaypoints.isNotEmpty()) {
+            drawNpcRouteLines(obj.posX.toFloat(), obj.posZ.toFloat(), obj.parsedNpcWaypoints)
+        }
+
+        // Draw Safe House interior spawn indicator in Editor mode only!
+        if (!isPlaytest && isSelected && obj.actsAsSafeHouse) {
+            drawSpawnBeacon(obj.houseSpawnX.toFloat(), obj.houseSpawnY.toFloat(), obj.houseSpawnZ.toFloat(), 0.7f)
+        }
+
+        if (!isPlaytest && showColliders && obj.colliderEnabled) {
+            drawWireBox(px, py, pz, obj.colliderW.toFloat() * s, obj.colliderH.toFloat() * s, obj.colliderD.toFloat() * s, ry, 0f, 0.90f, 0.46f, 0.72f)
         }
         if (isSelected) {
             drawWireBox(
@@ -776,11 +1444,83 @@ class OpenWorldRenderer(
                 (obj.colliderW.toFloat() * s) + 0.35f,
                 (obj.colliderH.toFloat() * s) + 0.35f,
                 (obj.colliderD.toFloat() * s) + 0.35f,
-                ry,
-                0f, 0.90f, 1.0f, 0.95f
+                ry, 0f, 0.90f, 1.0f, 0.95f
             )
         }
         return tris
+    }
+
+    private fun drawSpawnBeacon(px: Float, py: Float, pz: Float, s: Float) {
+        val pulse = 0.75f + 0.25f * sin(animTime * 4f)
+        drawLitMesh(cylinderMesh, px, py + 0.05f, pz, 0f, animTime * 45f, 0f, 1.8f * s * pulse, 0.25f, 1.8f * s * pulse, 0f, 0.92f, 0.46f, 0.85f, 0.8f, 0.9f)
+        drawLitMesh(cylinderMesh, px, py + 0.2f, pz, 0f, -animTime * 25f, 0f, 0.32f * s, 5.2f * s, 0.32f * s, 0f, 0.92f, 0.65f, 0.36f, 0.9f, 1.2f)
+    }
+
+    private fun drawNpcRouteLines(startX: Float, startZ: Float, wps: List<NpcWaypoint>) {
+        val pts = ArrayList<Float>()
+        var lx = startX; var lz = startZ
+        for (wp in wps) {
+            pts.add(lx); pts.add(0.45f); pts.add(lz)
+            pts.add(wp.x); pts.add(0.45f); pts.add(wp.z)
+            drawLitMesh(cylinderMesh, wp.x, 0.05f, wp.z, 0f, animTime * 40f, 0f, 1.0f, 1.2f, 1.0f, 1.0f, 0.72f, 0.0f, 0.75f, 0.8f, 0.9f)
+            lx = wp.x; lz = wp.z
+        }
+        // Loop back to first waypoint
+        if (wps.size > 1) {
+            pts.add(lx); pts.add(0.45f); pts.add(lz)
+            pts.add(wps.first().x); pts.add(0.45f); pts.add(wps.first().z)
+        }
+        if (pts.isNotEmpty()) {
+            drawLines(pts.toFloatArray(), 1.0f, 0.76f, 0.0f, 0.95f)
+        }
+    }
+
+    /** Grand 3D City Bank for the Bank Robbery mission preset (walkable interior + glowing gold vault). */
+    private fun drawBank(px: Float, py: Float, pz: Float, ry: Float, s: Float, atm: Atmosphere) {
+        val rad = Math.toRadians(ry.toDouble()).toFloat()
+        val fX = sin(rad); val fZ = cos(rad)
+        val rX = cos(rad); val rZ = -sin(rad)
+        // Marble floor
+        drawLitBox(px, py + 0.05f, pz, 14f * s, 0.25f * s, 11f * s, ry, 0.84f, 0.85f, 0.88f, 1f, 0.55f, 0.02f)
+        // Back wall & side walls (open front doorway for entering robbery!)
+        drawLitBox(px - fX * 5.2f * s, py + 0.2f * s, pz - fZ * 5.2f * s, 14f * s, 8.8f * s, 0.7f * s, ry, 0.78f, 0.81f, 0.86f, 1f, 0.25f, 0f)
+        drawLitBox(px - rX * 6.6f * s, py + 0.2f * s, pz - rZ * 6.6f * s, 0.7f * s, 8.8f * s, 11f * s, ry, 0.78f, 0.81f, 0.86f, 1f, 0.25f, 0f)
+        drawLitBox(px + rX * 6.6f * s, py + 0.2f * s, pz + rZ * 6.6f * s, 0.7f * s, 8.8f * s, 11f * s, ry, 0.78f, 0.81f, 0.86f, 1f, 0.25f, 0f)
+        // Roof & classical pediment
+        drawLitBox(px, py + 9.0f * s, pz, 15.2f * s, 0.9f * s, 12.2f * s, ry, 0.22f, 0.27f, 0.36f, 1f, 0.45f, 0.04f)
+        // Neon "BANK" gold fascia
+        drawLitBox(px + fX * 6.0f * s, py + 7.6f * s, pz + fZ * 6.0f * s, 8.8f * s, 1.3f * s, 0.35f * s, ry, 1.0f, 0.78f, 0.12f, 1f, 0.9f, 0.65f + atm.windowEmissive * 0.4f)
+        // 4 grand front marble columns
+        for (ox in listOf(-5.2f, -2.2f, 2.2f, 5.2f)) {
+            drawLitMesh(cylinderMesh, px + fX * 5.0f * s + rX * ox * s, py + 0.2f * s, pz + fZ * 5.0f * s + rZ * ox * s, 0f, ry, 0f, 0.85f * s, 8.6f * s, 0.85f * s, 0.92f, 0.93f, 0.96f, 1f, 0.4f, 0f)
+        }
+        // Steel Vault door + glowing gold bars stack at the back!
+        drawLitMesh(wheelMesh, px - fX * 4.5f * s, py + 2.4f * s, pz - fZ * 4.5f * s, 0f, ry + 90f, 0f, 0.5f * s, 2.0f * s, 2.0f * s, 0.25f, 0.30f, 0.38f, 1f, 0.95f, 0.08f)
+        drawLitBox(px - fX * 3.1f * s - rX * 2.2f * s, py + 0.3f * s, pz - fZ * 3.1f * s - rZ * 2.2f * s, 2.2f * s, 1.1f * s, 1.4f * s, ry, 1.0f, 0.82f, 0.10f, 1f, 1.0f, 0.5f)
+        drawLitBox(px - fX * 3.1f * s + rX * 2.2f * s, py + 0.3f * s, pz - fZ * 3.1f * s + rZ * 2.2f * s, 2.2f * s, 1.1f * s, 1.4f * s, ry, 1.0f, 0.82f, 0.10f, 1f, 1.0f, 0.5f)
+    }
+
+    /** Modern walkable 3D Safe House. */
+    private fun drawSafeHouse(obj: SceneObject, px: Float, py: Float, pz: Float, ry: Float, s: Float, rgb: FloatArray, atm: Atmosphere) {
+        val rad = Math.toRadians(ry.toDouble()).toFloat()
+        val fX = sin(rad); val fZ = cos(rad)
+        val rX = cos(rad); val rZ = -sin(rad)
+        val w = obj.colliderW.toFloat() * s
+        val h = obj.colliderH.toFloat() * s
+        val d = obj.colliderD.toFloat() * s
+        // Main walls (open doorway)
+        drawLitBox(px - fX * d * 0.45f, py, pz - fZ * d * 0.45f, w, h, 0.5f * s, ry, rgb[0], rgb[1], rgb[2], 1f, 0.35f, 0.02f)
+        drawLitBox(px - rX * w * 0.45f, py, pz - rZ * w * 0.45f, 0.5f * s, h, d, ry, rgb[0], rgb[1], rgb[2], 1f, 0.35f, 0.02f)
+        drawLitBox(px + rX * w * 0.45f, py, pz + rZ * w * 0.45f, 0.5f * s, h, d, ry, rgb[0], rgb[1], rgb[2], 1f, 0.35f, 0.02f)
+        // Roof deck
+        drawLitBox(px, py + h, pz, w + 1.2f * s, 0.6f * s, d + 1.2f * s, ry, 0.12f, 0.18f, 0.28f, 1f, 0.6f, 0.02f)
+        // Glowing Owned sign on roof
+        val sr = if (obj.houseOwned) 0f else 1f
+        val sg = if (obj.houseOwned) 0.90f else 0.72f
+        val sb = if (obj.houseOwned) 0.46f else 0.10f
+        drawLitBox(px + fX * (d * 0.48f), py + h * 0.85f, pz + fZ * (d * 0.48f), w * 0.45f, 0.45f * s, 0.2f * s, ry, sr, sg, sb, 1f, 0.8f, 0.6f + atm.windowEmissive * 0.4f)
+        // Interior warm floor rug
+        drawLitBox(px, py + 0.04f, pz, w * 0.82f, 0.08f, d * 0.82f, ry, 0.42f, 0.34f, 0.28f, 1f, 0.1f, 0f)
     }
 
     private fun drawBuilding(obj: SceneObject, px: Float, py: Float, pz: Float, ry: Float, s: Float, rgb: FloatArray, atm: Atmosphere) {
@@ -788,12 +1528,8 @@ class OpenWorldRenderer(
         val h = obj.colliderH.toFloat() * s
         val d = obj.colliderD.toFloat() * s
         drawLitBox(px, py, pz, w, h, d, ry, rgb[0], rgb[1], rgb[2], 1f, 0.45f, 0.02f)
-
-        // Glowing window bands (warm amber / cyan neon rim at night)
         val nightGlow = atm.windowEmissive
         val floors = (h / 3.4f).toInt().coerceIn(2, 7)
-        val rad = Math.toRadians(ry.toDouble()).toFloat()
-        val fX = sin(rad); val fZ = cos(rad)
         for (i in 1 until floors) {
             val fy = py + i * (h / floors)
             val isCyan = (obj.meshPreset == "skyscraper_cyber") && (i == floors - 1)
@@ -802,15 +1538,11 @@ class OpenWorldRenderer(
             val wb = if (isCyan) 1.0f else 0.38f
             drawLitBox(px, fy, pz, w + 0.14f, 0.55f * s, d + 0.14f, ry, wr, wg, wb, 1f, 0.8f, nightGlow)
         }
-        if (obj.meshPreset == "skyscraper_cyber" || obj.meshPreset == "tower_glass") {
-            drawLitBox(px + fX * 0.2f, py + h, pz + fZ * 0.2f, w * 0.52f, 1.6f * s, d * 0.52f, ry, 0.05f, 0.65f, 0.88f, 1f, 0.9f, nightGlow * 0.8f)
-        }
     }
 
     private fun drawRoad(preset: String, px: Float, py: Float, pz: Float, ry: Float, s: Float, atm: Atmosphere) {
         val wetSpec = if (skyPhase == SkyPhase.NIGHT) 0.65f else 0.18f
         drawLitBox(px, py + 0.01f, pz, 10f * s, 0.08f, 10f * s, ry, 0.11f, 0.14f, 0.18f, 1f, wetSpec, 0f)
-        // Lane divider dashes
         val rad = Math.toRadians(ry.toDouble()).toFloat()
         val dx = sin(rad); val dz = cos(rad)
         for (o in listOf(-3.2f, 0f, 3.2f)) {
@@ -829,31 +1561,21 @@ class OpenWorldRenderer(
         val r = (rgb[0] * 0.45f + 0.04f).coerceIn(0f, 0.35f)
         val g = (rgb[1] * 0.72f + 0.16f).coerceIn(0.35f, 0.85f)
         val b = (rgb[2] * 0.85f + 0.15f).coerceIn(0.65f, 1.0f)
-        // Translucent shimmering water body
         drawLitBox(px, py + 0.02f + wave, pz, w, h, d, ry, r, g, b, 0.68f, 1.0f, 0.18f + atm.windowEmissive * 0.15f)
-        // Animated foam ripple bands
         val rippleOffset = sin(animTime * 1.9f) * (d * 0.12f)
         drawLitBox(px, py + h + 0.02f + wave, pz + rippleOffset, w * 0.82f, 0.03f, d * 0.08f, ry, 0.75f, 0.95f, 1.0f, 0.45f, 1.0f, 0.35f)
-        drawLitBox(px, py + h + 0.02f - wave, pz - rippleOffset, w * 0.68f, 0.03f, d * 0.06f, ry, 0.68f, 0.92f, 1.0f, 0.38f, 1.0f, 0.3f)
     }
 
     private fun drawVehicle(
         obj: SceneObject,
-        px: Float,
-        py: Float,
-        pz: Float,
-        ry: Float,
-        s: Float,
-        rgb: FloatArray,
-        atm: Atmosphere,
-        isDriving: Boolean,
+        px: Float, py: Float, pz: Float, ry: Float, s: Float,
+        rgb: FloatArray, atm: Atmosphere, isDriving: Boolean, spinRad: Float,
         customMesh: MeshBuffer?
     ) {
         val vp: AiVehicleProfile = obj.vehicleProfile
         val rad = Math.toRadians(ry.toDouble()).toFloat()
         val fwdX = sin(rad); val fwdZ = cos(rad)
         val rightX = cos(rad); val rightZ = -sin(rad)
-
         val bodyBounce = if (isDriving && abs(vehicleSpeed) > 0.5f) sin(animTime * 16f) * 0.03f else 0f
         val baseY = py + (vp.suspensionHeight * 0.75f + bodyBounce) * s
 
@@ -866,169 +1588,210 @@ class OpenWorldRenderer(
             val cabinLen = (if (isSuv) 2.5f else 1.85f) * s
             val len = obj.colliderD.toFloat() * s
             val wid = obj.colliderW.toFloat() * s
-
-            // Lower chassis
             drawLitBox(px, baseY, pz, wid, bodyH, len, ry, rgb[0], rgb[1], rgb[2], 1f, 0.95f, 0.05f)
-            // Tinted cabin
             drawLitBox(px - fwdX * 0.15f * s, baseY + bodyH, pz - fwdZ * 0.15f * s, wid * 0.82f, cabinH, cabinLen, ry, 0.08f, 0.14f, 0.24f, 1f, 1.0f, 0.06f)
-            // Rear spoiler for sports car
-            if (!isSuv) {
-                drawLitBox(px - fwdX * (len * 0.44f), baseY + bodyH + 0.34f * s, pz - fwdZ * (len * 0.44f), wid * 0.92f, 0.08f * s, 0.38f * s, ry, 0.1f, 0.12f, 0.15f, 1f, 0.9f, 0f)
-            }
-            // Headlights (+Z front)
             val hlGlow = if (skyPhase == SkyPhase.NIGHT) 1.35f else 0.55f
             for (sx in listOf(-wid * 0.32f, wid * 0.32f)) {
-                drawLitBox(
-                    px + fwdX * (len * 0.51f) + rightX * sx,
-                    baseY + bodyH * 0.45f,
-                    pz + fwdZ * (len * 0.51f) + rightZ * sx,
-                    0.42f * s, 0.18f * s, 0.08f * s, ry, 0.95f, 0.98f, 1f, 1f, 1f, hlGlow
-                )
-                // Taillights (-Z rear)
-                drawLitBox(
-                    px - fwdX * (len * 0.51f) + rightX * sx,
-                    baseY + bodyH * 0.5f,
-                    pz - fwdZ * (len * 0.51f) + rightZ * sx,
-                    0.48f * s, 0.16f * s, 0.08f * s, ry, 1f, 0.15f, 0.22f, 1f, 0.9f, hlGlow * 0.9f
-                )
+                drawLitBox(px + fwdX * (len * 0.51f) + rightX * sx, baseY + bodyH * 0.45f, pz + fwdZ * (len * 0.51f) + rightZ * sx, 0.42f * s, 0.18f * s, 0.08f * s, ry, 0.95f, 0.98f, 1f, 1f, 1f, hlGlow)
+                drawLitBox(px - fwdX * (len * 0.51f) + rightX * sx, baseY + bodyH * 0.5f, pz - fwdZ * (len * 0.51f) + rightZ * sx, 0.48f * s, 0.16f * s, 0.08f * s, ry, 1f, 0.15f, 0.22f, 1f, 0.9f, hlGlow * 0.9f)
             }
         }
 
-        // 4 AI-positioned spinning & steering wheels!
-        val wheels = listOf(
-            Triple(vp.flX, vp.flZ, true),
-            Triple(vp.frX, vp.frZ, true),
-            Triple(vp.rlX, vp.rlZ, false),
-            Triple(vp.rrX, vp.rrZ, false)
-        )
-        val spinDeg = Math.toDegrees(wheelSpinRad.toDouble()).toFloat()
+        val wheels = listOf(Triple(vp.flX, vp.flZ, true), Triple(vp.frX, vp.frZ, true), Triple(vp.rlX, vp.rlZ, false), Triple(vp.rrX, vp.rrZ, false))
+        val spinDeg = Math.toDegrees(spinRad.toDouble()).toFloat()
         for ((wx, wz, isFront) in wheels) {
             val worldX = px + rightX * wx * s + fwdX * wz * s
             val worldZ = pz + rightZ * wx * s + fwdZ * wz * s
             val worldY = py + vp.wheelY * s
             val steer = if (isFront && isDriving) vehicleSteerDeg else 0f
-            drawLitMesh(
-                wheelMesh, worldX, worldY, worldZ,
-                spinDeg, ry + steer, 0f,
-                vp.wheelWidth * s, vp.wheelRadius * s, vp.wheelRadius * s,
-                0.10f, 0.11f, 0.14f, 1f, 0.35f, 0f
-            )
-            // Glowing rim hub accent if AI verified!
-            val rimR = if (obj.aiCarReady) 0f else 0.72f
-            val rimG = if (obj.aiCarReady) 0.90f else 0.76f
-            val rimB = if (obj.aiCarReady) 1.0f else 0.82f
-            drawLitMesh(
-                wheelMesh, worldX, worldY, worldZ,
-                spinDeg, ry + steer, 0f,
-                vp.wheelWidth * s + 0.05f, vp.wheelRadius * 0.56f * s, vp.wheelRadius * 0.56f * s,
-                rimR, rimG, rimB, 1f, 0.9f, if (obj.aiCarReady) 0.35f else 0f
-            )
+            drawLitMesh(wheelMesh, worldX, worldY, worldZ, spinDeg, ry + steer, 0f, vp.wheelWidth * s, vp.wheelRadius * s, vp.wheelRadius * s, 0.10f, 0.11f, 0.14f, 1f, 0.35f, 0f)
         }
     }
 
+    /**
+     * High-quality multi-segment articulated humanoid character (upper thigh + shin knee bend,
+     * upper arm + forearm elbow bend, smooth breathing, punch, shoot muzzle flash, swim stroke).
+     * Skeleton bones are STRICTLY hidden in Playtest/Game mode!
+     */
     private fun drawCharacter(
         obj: SceneObject,
-        px: Float,
-        py: Float,
-        pz: Float,
-        ry: Float,
-        s: Float,
+        px: Float, py: Float, pz: Float, ry: Float, s: Float,
         rgb: FloatArray,
-        atm: Atmosphere,
         isSelected: Boolean,
+        anim: CharacterAnim,
         customMesh: MeshBuffer?
     ) {
         val rig: AiRigProfile = obj.rigProfile
-        val anim = if (isPlaytest || isSelected) activeAnim else CharacterAnim.IDLE
         val t = animTime
 
         var hipBob = 0f
         var spinePitch = rig.spineTilt * 57.3f
-        var legSwing = 0f
-        var armSwing = 0f
+        var lThigh = 0f; var rThigh = 0f
+        var lKnee = 0f; var rKnee = 0f
+        var lArm = 0f; var rArm = 0f
+        var lElbow = -8f; var rElbow = -8f
         var crouchDrop = 0f
         var headPitch = 0f
 
         when (anim) {
             CharacterAnim.IDLE -> {
-                hipBob = sin(t * 2.2f) * 0.025f
-                armSwing = sin(t * 2.2f) * 4f
+                hipBob = sin(t * 2.4f) * 0.02f
+                lArm = sin(t * 2.4f) * 4f
+                rArm = -sin(t * 2.4f) * 4f
+                lElbow = -10f; rElbow = -10f
             }
             CharacterAnim.RUN -> {
-                hipBob = abs(sin(t * 10f)) * 0.10f
-                legSwing = sin(t * 10f) * 38f * rig.strideScale
-                armSwing = -sin(t * 10f) * 42f
-                spinePitch += 14f
+                val p = t * 10.5f
+                hipBob = abs(sin(p)) * 0.09f
+                lThigh = sin(p) * 38f * rig.strideScale
+                rThigh = -sin(p) * 38f * rig.strideScale
+                lKnee = max(0f, -sin(p + 0.6f)) * 48f
+                rKnee = max(0f, sin(p + 0.6f)) * 48f
+                lArm = -sin(p) * 42f
+                rArm = sin(p) * 42f
+                lElbow = -38f; rElbow = -38f
+                spinePitch += 13f
             }
             CharacterAnim.WALK_BACK -> {
-                hipBob = abs(sin(t * 6f)) * 0.05f
-                legSwing = -sin(t * 6f) * 24f * rig.strideScale
-                armSwing = sin(t * 6f) * 20f
+                val p = t * 6.5f
+                hipBob = abs(sin(p)) * 0.045f
+                lThigh = -sin(p) * 24f; rThigh = sin(p) * 24f
+                lKnee = max(0f, sin(p)) * 22f; rKnee = max(0f, -sin(p)) * 22f
+                lArm = sin(p) * 18f; rArm = -sin(p) * 18f
                 spinePitch -= 6f
             }
             CharacterAnim.JUMP -> {
-                legSwing = 26f
-                armSwing = -45f
-                hipBob = 0.22f
+                hipBob = 0.16f
+                lThigh = 28f; rThigh = -16f
+                lKnee = 42f; rKnee = 26f
+                lArm = -42f; rArm = -42f
+                lElbow = -25f; rElbow = -25f
             }
             CharacterAnim.CROUCH -> {
-                crouchDrop = 0.32f
-                spinePitch += 20f
-                legSwing = 16f
+                crouchDrop = 0.34f
+                spinePitch += 24f
+                lThigh = 42f; rThigh = 42f
+                lKnee = 52f; rKnee = 52f
             }
             CharacterAnim.LOOK_UP -> {
-                headPitch = -35f
-                armSwing = -20f
+                headPitch = -36f
+                lArm = -16f; rArm = -16f
+            }
+            CharacterAnim.PUNCH -> {
+                val thrust = sin((punchTimer / 0.48f).coerceIn(0f, 1f) * PI.toFloat())
+                spinePitch = 14f * thrust
+                rArm = -88f * thrust
+                rElbow = -15f * (1f - thrust)
+                lArm = -45f; lElbow = -75f
+            }
+            CharacterAnim.SHOOT -> {
+                rArm = -86f; rElbow = -6f
+                lArm = -62f; lElbow = -40f
+                spinePitch = 6f
             }
             CharacterAnim.CLIMB -> {
-                hipBob = sin(t * 7f) * 0.12f
-                legSwing = sin(t * 7f) * 32f
-                armSwing = sin(t * 7f + 1.5f) * 65f
-                spinePitch += 10f
+                val p = t * 7.5f
+                hipBob = sin(p) * 0.1f
+                lThigh = sin(p) * 32f; rThigh = -sin(p) * 32f
+                lKnee = 36f; rKnee = 36f
+                lArm = -110f + sin(p) * 38f; rArm = -110f - sin(p) * 38f
             }
             CharacterAnim.SWIM -> {
-                hipBob = sin(t * 3.8f) * 0.09f - 0.18f
-                spinePitch = 72f
-                legSwing = sin(t * 11f) * 28f
-                armSwing = sin(t * 5.8f) * 76f
-                headPitch = -32f
+                val p = t * 5.8f
+                hipBob = sin(t * 3.2f) * 0.08f - 0.16f
+                spinePitch = 74f
+                lThigh = sin(p * 2f) * 20f; rThigh = -sin(p * 2f) * 20f
+                lKnee = 14f; rKnee = 14f
+                lArm = -95f + sin(p) * 65f; rArm = -95f - sin(p) * 65f
+                headPitch = -34f
             }
             CharacterAnim.VICTORY -> {
-                hipBob = abs(sin(t * 6f)) * 0.15f
-                armSwing = -140f + sin(t * 12f) * 18f
+                hipBob = abs(sin(t * 6f)) * 0.14f
+                lArm = -148f + sin(t * 10f) * 14f
+                rArm = -148f - sin(t * 10f) * 14f
             }
         }
 
         val rad = Math.toRadians(ry.toDouble()).toFloat()
         val rx = cos(rad); val rz = -sin(rad)
         val fx = sin(rad); val fz = cos(rad)
+        // Silky-smooth pose blending for the player hero avatar (eliminates jerky snapping!)
+        if (obj.id == "__player__" || (isPlaytest && drivingVehicleId == null && obj.id == sceneObjects.firstOrNull { it.categoryEnum == ObjectCategory.CHARACTER && !it.npcMode }?.id)) {
+            val k = 0.22f
+            blendHipBob += (hipBob - blendHipBob) * k
+            blendSpine += (spinePitch - blendSpine) * k
+            blendLThigh += (lThigh - blendLThigh) * k
+            blendRThigh += (rThigh - blendRThigh) * k
+            blendLKnee += (lKnee - blendLKnee) * k
+            blendRKnee += (rKnee - blendRKnee) * k
+            blendLArm += (lArm - blendLArm) * k
+            blendRArm += (rArm - blendRArm) * k
+            blendLElbow += (lElbow - blendLElbow) * k
+            blendRElbow += (rElbow - blendRElbow) * k
+            blendCrouch += (crouchDrop - blendCrouch) * k
+            blendHead += (headPitch - blendHead) * k
+
+            hipBob = blendHipBob
+            spinePitch = blendSpine
+            lThigh = blendLThigh; rThigh = blendRThigh
+            lKnee = blendLKnee; rKnee = blendRKnee
+            lArm = blendLArm; rArm = blendRArm
+            lElbow = blendLElbow; rElbow = blendRElbow
+            crouchDrop = blendCrouch
+            headPitch = blendHead
+        }
+
         val hipY = (rig.hipY - crouchDrop + hipBob) * s
         val torsoH = (rig.shoulderY - rig.hipY).coerceAtLeast(0.32f) * s
 
         if (customMesh != null) {
             drawCustomMesh(customMesh, px, py + (hipBob - crouchDrop * 0.3f) * s, pz, ry, s, rgb[0], rgb[1], rgb[2], 0.4f)
         } else {
-            val legH = (rig.hipY - crouchDrop * 0.5f).coerceAtLeast(0.35f) * s
+            val legHalf = (rig.hipY - crouchDrop * 0.45f).coerceAtLeast(0.35f) * 0.5f * s
             val hipHalf = rig.hipWidth * 0.5f * s
-            // Legs
-            drawLitMesh(boxMesh, px - rx * hipHalf, py + legH, pz - rz * hipHalf, legSwing, ry, 0f, 0.22f * s, -legH, 0.22f * s, 0.13f, 0.17f, 0.25f, 1f, 0.2f, 0f)
-            drawLitMesh(boxMesh, px + rx * hipHalf, py + legH, pz + rz * hipHalf, -legSwing, ry, 0f, 0.22f * s, -legH, 0.22f * s, 0.13f, 0.17f, 0.25f, 1f, 0.2f, 0f)
+            // Articulated Left & Right Legs (Thigh + Shin)
+            for ((side, thighAng, kneeAng) in listOf(Triple(-1f, lThigh, lKnee), Triple(1f, rThigh, rKnee))) {
+                val lx = px + rx * hipHalf * side
+                val lz = pz + rz * hipHalf * side
+                drawLitMesh(boxMesh, lx, py + hipY, lz, thighAng, ry, 0f, 0.21f * s, -legHalf, 0.21f * s, 0.12f, 0.16f, 0.25f, 1f, 0.25f, 0f)
+                val tRad = Math.toRadians(thighAng.toDouble()).toFloat()
+                val kx = lx + fx * sin(tRad) * legHalf
+                val ky = py + hipY - cos(tRad) * legHalf
+                val kz = lz + fz * sin(tRad) * legHalf
+                drawLitMesh(boxMesh, kx, ky, kz, thighAng + kneeAng, ry, 0f, 0.18f * s, -legHalf, 0.18f * s, 0.10f, 0.13f, 0.21f, 1f, 0.2f, 0f)
+            }
             // Torso jacket
-            drawLitMesh(boxMesh, px, py + hipY, pz, spinePitch, ry, 0f, rig.shoulderWidth * 0.85f * s, torsoH, 0.30f * s, rgb[0], rgb[1], rgb[2], 1f, 0.35f, if (obj.aiRigReady) 0.12f else 0f)
-            // Arms
-            val shHalf = rig.shoulderWidth * 0.55f * s
+            drawLitMesh(boxMesh, px, py + hipY, pz, spinePitch, ry, 0f, rig.shoulderWidth * 0.88f * s, torsoH, 0.32f * s, rgb[0], rgb[1], rgb[2], 1f, 0.38f, 0.04f)
+            // Articulated Arms (Upper + Forearm)
+            val shHalf = rig.shoulderWidth * 0.56f * s
             val shY = py + hipY + torsoH - 0.06f * s
-            val armL = rig.armLength * s
-            drawLitMesh(boxMesh, px - rx * shHalf, shY, pz - rz * shHalf, armSwing, ry, 0f, 0.18f * s, -armL, 0.18f * s, rgb[0] * 0.86f, rgb[1] * 0.86f, rgb[2] * 0.86f, 1f, 0.2f, 0f)
-            drawLitMesh(boxMesh, px + rx * shHalf, shY, pz + rz * shHalf, -armSwing, ry, 0f, 0.18f * s, -armL, 0.18f * s, rgb[0] * 0.86f, rgb[1] * 0.86f, rgb[2] * 0.86f, 1f, 0.2f, 0f)
+            val armHalf = rig.armLength * 0.52f * s
+            for ((side, armAng, elbowAng) in listOf(Triple(-1f, lArm, lElbow), Triple(1f, rArm, rElbow))) {
+                val ax = px + rx * shHalf * side
+                val az = pz + rz * shHalf * side
+                drawLitMesh(boxMesh, ax, shY, az, armAng, ry, 0f, 0.16f * s, -armHalf, 0.16f * s, rgb[0] * 0.88f, rgb[1] * 0.88f, rgb[2] * 0.88f, 1f, 0.22f, 0f)
+                val aRad = Math.toRadians(armAng.toDouble()).toFloat()
+                val ex = ax + fx * sin(aRad) * armHalf
+                val ey = shY - cos(aRad) * armHalf
+                val ez = az + fz * sin(aRad) * armHalf
+                drawLitMesh(boxMesh, ex, ey, ez, armAng + elbowAng, ry, 0f, 0.14f * s, -armHalf, 0.14f * s, 0.90f, 0.76f, 0.66f, 1f, 0.25f, 0f)
+            }
+            // Weapon muzzle flash during SHOOT animation!
+            if (anim == CharacterAnim.SHOOT && shootTimer > 0.22f) {
+                val mx = px + rx * shHalf + fx * (armHalf * 2.15f)
+                val my = shY + 0.06f * s
+                val mz = pz + rz * shHalf + fz * (armHalf * 2.15f)
+                drawLitBox(mx, my, mz, 0.26f * s, 0.26f * s, 0.48f * s, ry, 1.0f, 0.86f, 0.22f, 0.95f, 1f, 2.2f)
+            }
             // Head + cyber visor
             val headY = py + (rig.headY - crouchDrop + hipBob) * s - 0.16f * s
             drawLitMesh(boxMesh, px, headY, pz, headPitch, ry, 0f, 0.34f * s, 0.34f * s, 0.34f * s, 0.92f, 0.78f, 0.68f, 1f, 0.25f, 0f)
             drawLitMesh(boxMesh, px + fx * 0.16f * s, headY + 0.16f * s, pz + fz * 0.16f * s, headPitch, ry, 0f, 0.28f * s, 0.08f * s, 0.08f * s, 0f, 0.9f, 1f, 1f, 1f, 0.7f)
         }
 
-        // Visual Skeleton Bone Rig Overlay (so user sees AI Auto-Rigged joints!)
-        if (showRigOverlay || isSelected) {
+        // CRITICAL FIX: Skeleton rig overlay is STRICTLY hidden during Playtest/Gameplay!
+        // Shown only in Editor Mode when user explicitly enables Bones on the selected character.
+        if (!isPlaytest && showRigOverlay && isSelected) {
             val joints = floatArrayOf(
                 px, py + (rig.headY - crouchDrop + hipBob) * s, pz,
                 px, py + (rig.shoulderY - crouchDrop + hipBob) * s, pz,
@@ -1040,20 +1803,17 @@ class OpenWorldRenderer(
                 px - rx * rig.hipWidth * 0.5f * s, py + rig.ankleY * s, pz - rz * rig.hipWidth * 0.5f * s,
                 px + rx * rig.hipWidth * 0.5f * s, py + rig.ankleY * s, pz + rz * rig.hipWidth * 0.5f * s
             )
-            drawPoints(joints, if (obj.aiRigReady) 0.66f else 0f, if (obj.aiRigReady) 0.33f else 0.9f, 0.97f, 1f)
+            drawPoints(joints, 0.66f, 0.33f, 0.97f, 1f)
             val lines = floatArrayOf(
-                // Spine
                 joints[0], joints[1], joints[2], joints[3], joints[4], joints[5],
                 joints[3], joints[4], joints[5], joints[12], joints[13], joints[14],
-                // Shoulders
                 joints[6], joints[7], joints[8], joints[9], joints[10], joints[11],
-                // Legs
                 joints[12], joints[13], joints[14], joints[15], joints[16], joints[17],
                 joints[15], joints[16], joints[17], joints[21], joints[22], joints[23],
                 joints[12], joints[13], joints[14], joints[18], joints[19], joints[20],
                 joints[18], joints[19], joints[20], joints[24], joints[25], joints[26]
             )
-            drawLines(lines, if (obj.aiRigReady) 0f else 1f, 0.92f, if (obj.aiRigReady) 0.65f else 0.2f, 0.95f)
+            drawLines(lines, 0f, 0.92f, 0.65f, 0.95f)
         }
     }
 
@@ -1077,27 +1837,25 @@ class OpenWorldRenderer(
         }
     }
 
-    private fun drawMissions(atm: Atmosphere) {
+    private fun drawMissions() {
         val pulse = 0.7f + 0.3f * sin(animTime * 4f)
         for (m in missions) {
             if (m.id in completedMissions) continue
             val isActive = activeMissionId == m.id
             if (!isActive) {
-                drawLitMesh(
-                    cylinderMesh, m.startX.toFloat(), 0.06f, m.startZ.toFloat(),
-                    0f, animTime * 35f, 0f,
-                    3.8f * pulse, 2.8f, 3.8f * pulse,
-                    1.0f, 0.70f, 0.0f, 0.42f, 0.8f, 0.95f
-                )
+                drawLitMesh(cylinderMesh, m.startX.toFloat(), 0.06f, m.startZ.toFloat(), 0f, animTime * 35f, 0f, 3.8f * pulse, 2.8f, 3.8f * pulse, 1.0f, 0.70f, 0.0f, 0.42f, 0.8f, 0.95f)
             } else {
                 val wp = m.parsedWaypoints.getOrNull(activeWaypointIdx) ?: continue
-                drawLitMesh(
-                    cylinderMesh, wp.x, 0.06f, wp.z,
-                    0f, animTime * 55f, 0f,
-                    wp.radius * 1.1f * pulse, 4.5f, wp.radius * 1.1f * pulse,
-                    0.0f, 0.90f, 1.0f, 0.48f, 0.9f, 1.1f
-                )
+                drawLitMesh(cylinderMesh, wp.x, 0.06f, wp.z, 0f, animTime * 55f, 0f, wp.radius * 1.1f * pulse, 4.5f, wp.radius * 1.1f * pulse, 0.0f, 0.90f, 1.0f, 0.48f, 0.9f, 1.1f)
             }
+        }
+
+        // Tall pulsing GPS waypoint beacon pillar set from the Full-Screen Map!
+        val gx = gpsTargetX
+        val gz = gpsTargetZ
+        if (gx != null && gz != null) {
+            drawLitMesh(cylinderMesh, gx, 0.1f, gz, 0f, animTime * 75f, 0f, 1.6f * pulse, 28f, 1.6f * pulse, 0.96f, 0.25f, 0.65f, 0.42f, 1f, 1.3f)
+            drawLitMesh(cylinderMesh, gx, 0.08f, gz, 0f, 0f, 0f, 3.2f * pulse, 0.22f, 3.2f * pulse, 0.0f, 0.95f, 1.0f, 0.7f, 1f, 1.2f)
         }
     }
 
@@ -1150,7 +1908,6 @@ class OpenWorldRenderer(
         Matrix.rotateM(modelMatrix, 0, rotY, 0f, 1f, 0f)
         Matrix.scaleM(modelMatrix, 0, w, h, d)
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(flatProgram, "uMVPMatrix"), 1, false, mvpMatrix, 0)
         GLES20.glUniform4f(GLES20.glGetUniformLocation(flatProgram, "uColor"), r, g, b, a)
         val posLoc = GLES20.glGetAttribLocation(flatProgram, "aPosition")
@@ -1196,37 +1953,27 @@ class OpenWorldRenderer(
             failedObjPaths.add(path)
             return null
         }
-        val parsed = ObjMeshParser.parseObjFile(file, 3.4f)
-        if (parsed == null) {
+        val parsed = ObjMeshParser.parseObjFile(file, 3.4f) ?: run {
             failedObjPaths.add(path)
             return null
         }
-        val buf = MeshBuffer(
-            GlMeshPrimitives.toFloatBuffer(parsed.positions),
-            GlMeshPrimitives.toFloatBuffer(parsed.normals),
-            null,
-            parsed.vertexCount
-        )
+        val buf = MeshBuffer(GlMeshPrimitives.toFloatBuffer(parsed.positions), GlMeshPrimitives.toFloatBuffer(parsed.normals), null, parsed.vertexCount)
         customObjCache[path] = buf
         return buf
     }
 
     private fun extractFrustumPlanes(m: FloatArray) {
-        // Gribb-Hartmann frustum plane extraction (column-major VP matrix)
-        setPlane(0, m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12])   // Left
-        setPlane(1, m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12])   // Right
-        setPlane(2, m[3] + m[1], m[7] + m[5], m[11] + m[9], m[15] + m[13])   // Bottom
-        setPlane(3, m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13])   // Top
-        setPlane(4, m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14])  // Near
-        setPlane(5, m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14])  // Far
+        setPlane(0, m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12])
+        setPlane(1, m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12])
+        setPlane(2, m[3] + m[1], m[7] + m[5], m[11] + m[9], m[15] + m[13])
+        setPlane(3, m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13])
+        setPlane(4, m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14])
+        setPlane(5, m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14])
     }
 
     private fun setPlane(idx: Int, a: Float, b: Float, c: Float, d: Float) {
         val len = sqrt(a * a + b * b + c * c).coerceAtLeast(1e-6f)
-        frustumPlanes[idx][0] = a / len
-        frustumPlanes[idx][1] = b / len
-        frustumPlanes[idx][2] = c / len
-        frustumPlanes[idx][3] = d / len
+        frustumPlanes[idx][0] = a / len; frustumPlanes[idx][1] = b / len; frustumPlanes[idx][2] = c / len; frustumPlanes[idx][3] = d / len
     }
 
     private fun isAabbInFrustum(minX: Float, minY: Float, minZ: Float, maxX: Float, maxY: Float, maxZ: Float): Boolean {
@@ -1234,40 +1981,30 @@ class OpenWorldRenderer(
             val px = if (p[0] >= 0f) maxX else minX
             val py = if (p[1] >= 0f) maxY else minY
             val pz = if (p[2] >= 0f) maxZ else minZ
-            if (p[0] * px + p[1] * py + p[2] * pz + p[3] < 0f) {
-                return false
-            }
+            if (p[0] * px + p[1] * py + p[2] * pz + p[3] < 0f) return false
         }
         return true
     }
 
-    private fun captureViewportBitmap(): Bitmap? {
-        return try {
-            val buf = ByteBuffer.allocateDirect(surfaceW * surfaceH * 4).order(ByteOrder.nativeOrder())
-            GLES20.glReadPixels(0, 0, surfaceW, surfaceH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
-            val full = Bitmap.createBitmap(surfaceW, surfaceH, Bitmap.Config.ARGB_8888)
-            buf.rewind()
-            full.copyPixelsFromBuffer(buf)
-            // Flip vertically for Android Bitmap coordinate origin
-            val matrix = android.graphics.Matrix().apply { preScale(1f, -1f) }
-            val flipped = Bitmap.createBitmap(full, 0, 0, full.width, full.height, matrix, false)
-            full.recycle()
-            val targetW = 512
-            val targetH = ((flipped.height.toFloat() / flipped.width.toFloat()) * targetW).toInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(flipped, targetW, targetH, true)
-            flipped.recycle()
-            scaled
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun captureViewportBitmap(): Bitmap? = try {
+        val buf = ByteBuffer.allocateDirect(surfaceW * surfaceH * 4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, surfaceW, surfaceH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        val full = Bitmap.createBitmap(surfaceW, surfaceH, Bitmap.Config.ARGB_8888)
+        buf.rewind(); full.copyPixelsFromBuffer(buf)
+        val matrix = android.graphics.Matrix().apply { preScale(1f, -1f) }
+        val flipped = Bitmap.createBitmap(full, 0, 0, full.width, full.height, matrix, false)
+        full.recycle()
+        val targetW = 512
+        val targetH = ((flipped.height.toFloat() / flipped.width.toFloat()) * targetW).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(flipped, targetW, targetH, true)
+        flipped.recycle()
+        scaled
+    } catch (_: Exception) { null }
 
     private fun loadDrawableTexture(resId: Int): Int {
         val opts = BitmapFactory.Options().apply { inScaled = false }
         val bmp = BitmapFactory.decodeResource(context.resources, resId, opts) ?: return 0
-        val id = uploadBitmapTexture(bmp)
-        bmp.recycle()
-        return id
+        val id = uploadBitmapTexture(bmp); bmp.recycle(); return id
     }
 
     private fun uploadBitmapTexture(bitmap: Bitmap): Int {
@@ -1282,18 +2019,19 @@ class OpenWorldRenderer(
         return ids[0]
     }
 
-    private fun parseColorRgb(hex: String): FloatArray {
-        return try {
-            val c = Color.parseColor(hex)
-            floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f)
-        } catch (_: Exception) {
-            floatArrayOf(0.2f, 0.72f, 0.95f)
-        }
-    }
+    private fun parseColorRgb(hex: String): FloatArray = try {
+        val c = Color.parseColor(hex)
+        floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f)
+    } catch (_: Exception) { floatArrayOf(0.2f, 0.72f, 0.95f) }
 
     private fun distSq(ax: Float, az: Float, bx: Float, bz: Float): Float {
         val dx = ax - bx; val dz = az - bz
         return dx * dx + dz * dz
+    }
+
+    private fun lerpAngleDeg(current: Float, target: Float, alpha: Float): Float {
+        var delta = ((target - current + 540f) % 360f) - 180f
+        return current + delta * alpha
     }
 
     private data class Atmosphere(
@@ -1303,41 +2041,38 @@ class OpenWorldRenderer(
         val ambGndR: Float, val ambGndG: Float, val ambGndB: Float,
         val fogR: Float, val fogG: Float, val fogB: Float,
         val fogScale: Float,
-        val groundR: Float, val groundG: Float, val groundB: Float,
+        val grassR: Float, val grassG: Float, val grassB: Float,
         val windowEmissive: Float,
         val skyTintR: Float, val skyTintG: Float, val skyTintB: Float
     )
 
-    private fun atmosphereFor(phase: SkyPhase): Atmosphere = when (phase) {
-        SkyPhase.DAY -> Atmosphere(
-            sunX = 0.5f, sunY = 0.9f, sunZ = 0.4f,
-            lightR = 1.0f, lightG = 0.98f, lightB = 0.92f,
-            ambSkyR = 0.42f, ambSkyG = 0.58f, ambSkyB = 0.78f,
-            ambGndR = 0.28f, ambGndG = 0.30f, ambGndB = 0.26f,
-            fogR = 0.62f, fogG = 0.80f, fogB = 0.95f, fogScale = 0.75f,
-            groundR = 0.28f, groundG = 0.34f, groundB = 0.32f,
-            windowEmissive = 0.14f,
-            skyTintR = 1.0f, skyTintG = 1.0f, skyTintB = 1.0f
+    private fun lerpAtm(a: Atmosphere, b: Atmosphere, tRaw: Float): Atmosphere {
+        val t = tRaw.coerceIn(0f, 1f)
+        fun l(x: Float, y: Float) = x + (y - x) * t
+        return Atmosphere(
+            l(a.sunX, b.sunX), l(a.sunY, b.sunY), l(a.sunZ, b.sunZ),
+            l(a.lightR, b.lightR), l(a.lightG, b.lightG), l(a.lightB, b.lightB),
+            l(a.ambSkyR, b.ambSkyR), l(a.ambSkyG, b.ambSkyG), l(a.ambSkyB, b.ambSkyB),
+            l(a.ambGndR, b.ambGndR), l(a.ambGndG, b.ambGndG), l(a.ambGndB, b.ambGndB),
+            l(a.fogR, b.fogR), l(a.fogG, b.fogG), l(a.fogB, b.fogB),
+            l(a.fogScale, b.fogScale),
+            l(a.grassR, b.grassR), l(a.grassG, b.grassG), l(a.grassB, b.grassB),
+            l(a.windowEmissive, b.windowEmissive),
+            l(a.skyTintR, b.skyTintR), l(a.skyTintG, b.skyTintG), l(a.skyTintB, b.skyTintB)
         )
-        SkyPhase.AFTERNOON -> Atmosphere(
-            sunX = -0.6f, sunY = 0.45f, sunZ = 0.65f,
-            lightR = 1.0f, lightG = 0.62f, lightB = 0.34f,
-            ambSkyR = 0.44f, ambSkyG = 0.26f, ambSkyB = 0.34f,
-            ambGndR = 0.24f, ambGndG = 0.16f, ambGndB = 0.14f,
-            fogR = 0.38f, fogG = 0.20f, fogB = 0.22f, fogScale = 1.0f,
-            groundR = 0.22f, groundG = 0.20f, groundB = 0.24f,
-            windowEmissive = 0.58f,
-            skyTintR = 1.0f, skyTintG = 0.96f, skyTintB = 0.92f
-        )
-        SkyPhase.NIGHT -> Atmosphere(
-            sunX = 0.3f, sunY = 0.75f, sunZ = -0.5f,
-            lightR = 0.36f, lightG = 0.52f, lightB = 0.85f,
-            ambSkyR = 0.14f, ambSkyG = 0.20f, ambSkyB = 0.36f,
-            ambGndR = 0.08f, ambGndG = 0.10f, ambGndB = 0.14f,
-            fogR = 0.05f, fogG = 0.08f, fogB = 0.16f, fogScale = 1.15f,
-            groundR = 0.12f, groundG = 0.15f, groundB = 0.20f,
-            windowEmissive = 1.15f,
-            skyTintR = 0.92f, skyTintG = 0.95f, skyTintB = 1.0f
-        )
+    }
+
+    private fun atmosphereForHour(hourRaw: Float): Atmosphere {
+        val h = ((hourRaw % 24f) + 24f) % 24f
+        val day = Atmosphere(0.5f, 0.9f, 0.4f, 1.0f, 0.98f, 0.92f, 0.42f, 0.58f, 0.78f, 0.28f, 0.36f, 0.24f, 0.62f, 0.80f, 0.95f, 0.72f, 0.16f, 0.46f, 0.18f, 0.14f, 1.0f, 1.0f, 1.0f)
+        val aft = Atmosphere(-0.6f, 0.45f, 0.65f, 1.0f, 0.62f, 0.34f, 0.44f, 0.26f, 0.34f, 0.22f, 0.18f, 0.14f, 0.38f, 0.20f, 0.22f, 0.95f, 0.13f, 0.34f, 0.14f, 0.58f, 1.0f, 0.96f, 0.92f)
+        val night = Atmosphere(0.3f, 0.75f, -0.5f, 0.36f, 0.52f, 0.85f, 0.14f, 0.20f, 0.36f, 0.08f, 0.12f, 0.10f, 0.05f, 0.08f, 0.16f, 1.15f, 0.06f, 0.20f, 0.09f, 1.15f, 0.92f, 0.95f, 1.0f)
+        return when {
+            h in 8f..15.5f -> day
+            h in 15.5f..18.5f -> lerpAtm(day, aft, (h - 15.5f) / 3f)
+            h in 18.5f..21f -> lerpAtm(aft, night, (h - 18.5f) / 2.5f)
+            h in 5f..8f -> lerpAtm(night, day, (h - 5f) / 3f)
+            else -> night
+        }
     }
 }
