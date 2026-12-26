@@ -31,6 +31,7 @@ enum class RenderQuality(val label: String, val maxShadowDetail: Float, val fogD
 enum class ObjectCategory(val label: String) {
     BUILDING("Building"),
     ROAD("Road"),
+    WATER("Water"),
     VEHICLE("Vehicle"),
     CHARACTER("Character"),
     RAMP("Ramp"),
@@ -93,6 +94,7 @@ enum class CharacterAnim(val label: String) {
     CROUCH("Crouch / Sit"),
     LOOK_UP("Look Up"),
     CLIMB("Climb"),
+    SWIM("Swim"),
     VICTORY("Victory")
 }
 
@@ -107,7 +109,46 @@ enum class EditorPanel {
     ASSETS,
     INSPECTOR,
     MISSIONS,
+    CONTROLS,
     SKY_GFX
+}
+
+enum class MobileControlSlot(val key: String, val label: String) {
+    JOYSTICK("JOYSTICK", "Joystick"),
+    JUMP("JUMP", "Jump"),
+    CROUCH("CROUCH", "Sit / Crouch"),
+    RUN("RUN", "Run / Nitro"),
+    CAR("CAR", "Car / Exit"),
+    LOOKUP("LOOKUP", "Look Up"),
+    PHONE("PHONE", "SMR Phone")
+}
+
+data class CustomPhoneApp(
+    val id: String = "",
+    val title: String = "",
+    val message: String = "",
+    val colorHex: String = "#00E5FF"
+) {
+    fun toMap(): Map<String, Any> = mapOf(
+        "id" to id.take(40),
+        "title" to title.take(24),
+        "message" to message.take(160),
+        "colorHex" to colorHex.take(9)
+    )
+
+    companion object {
+        fun fromMap(raw: Any?): CustomPhoneApp? {
+            val map = raw as? Map<*, *> ?: return null
+            val title = (map["title"] as? String)?.trim().orEmpty()
+            if (title.isEmpty()) return null
+            return CustomPhoneApp(
+                id = (map["id"] as? String).orEmpty().ifBlank { title.lowercase() },
+                title = title,
+                message = (map["message"] as? String).orEmpty(),
+                colorHex = (map["colorHex"] as? String).orEmpty().ifBlank { "#00E5FF" }
+            )
+        }
+    }
 }
 
 data class AiRigProfile(
@@ -278,6 +319,8 @@ data class GameProject(
     val customSkyDayUri: String? = null,
     val customSkyAfternoonUri: String? = null,
     val customSkyNightUri: String? = null,
+    val customControlIcons: Map<String, String> = emptyMap(),
+    val customPhoneApps: List<Map<String, Any>> = emptyList(),
     val renderQuality: String = RenderQuality.HIGH.name,
     val chunkLoadRadius: Long = 2L,
     val showColliders: Boolean = false,
@@ -289,11 +332,13 @@ data class GameProject(
 ) {
     val skyPhaseEnum: SkyPhase get() = SkyPhase.fromRaw(skyPhase)
     val renderQualityEnum: RenderQuality get() = RenderQuality.fromRaw(renderQuality)
+    val parsedPhoneApps: List<CustomPhoneApp> get() = customPhoneApps.mapNotNull { CustomPhoneApp.fromMap(it) }
     fun customSkyFor(phase: SkyPhase): String? = when (phase) {
         SkyPhase.DAY -> customSkyDayUri
         SkyPhase.AFTERNOON -> customSkyAfternoonUri
         SkyPhase.NIGHT -> customSkyNightUri
     }
+    fun customIconFor(slot: MobileControlSlot): String? = customControlIcons[slot.key]?.takeIf { it.isNotBlank() }
 }
 
 @Keep
@@ -317,6 +362,7 @@ data class SceneObject(
     val colliderH: Double = 6.0,
     val colliderD: Double = 4.0,
     val vehicleConfirmed: Boolean = false,
+    val waterVolume: Boolean = false,
     val aiRigReady: Boolean = false,
     val aiCarReady: Boolean = false,
     val aiRigConfig: Map<String, Any>? = null,
@@ -327,6 +373,7 @@ data class SceneObject(
     val categoryEnum: ObjectCategory get() = ObjectCategory.fromRaw(category)
     val rigProfile: AiRigProfile get() = AiRigProfile.fromMap(aiRigConfig)
     val vehicleProfile: AiVehicleProfile get() = AiVehicleProfile.fromMap(aiVehicleConfig)
+    val actsAsWater: Boolean get() = waterVolume || categoryEnum == ObjectCategory.WATER
 }
 
 @Keep
@@ -372,6 +419,7 @@ object AssetCatalog {
         AssetPreset("gas_station", "Fuel Plaza", ObjectCategory.BUILDING, "#475569", 10f, 4.5f, 7f),
         AssetPreset("road_straight", "Road Tile", ObjectCategory.ROAD, "#1E293B", 10f, 0.2f, 10f),
         AssetPreset("road_cross", "Junction", ObjectCategory.ROAD, "#1E293B", 10f, 0.2f, 10f),
+        AssetPreset("water_plane", "Water Pool", ObjectCategory.WATER, "#0EA5E9", 14f, 0.6f, 14f),
         AssetPreset("car_sports", "GT Coupe", ObjectCategory.VEHICLE, "#00E5FF", 2.1f, 1.3f, 4.2f, vehicleConfirmed = true),
         AssetPreset("car_suv", "City SUV", ObjectCategory.VEHICLE, "#F59E0B", 2.3f, 1.7f, 4.6f, vehicleConfirmed = true),
         AssetPreset("char_hero", "Hero Rig", ObjectCategory.CHARACTER, "#E2E8F0", 0.9f, 1.85f, 0.9f),
@@ -406,5 +454,9 @@ data class EngineTelemetry(
     val activeAnim: CharacterAnim = CharacterAnim.IDLE,
     val drivingVehicleName: String? = null,
     val vehicleSpeedKmh: Int = 0,
+    val isSwimming: Boolean = false,
+    val activeMissionId: String? = null,
+    val activeWaypointIdx: Int = 0,
+    val completedMissionIds: Set<String> = emptySet(),
     val activeChunks: List<ChunkStatus> = emptyList()
 )

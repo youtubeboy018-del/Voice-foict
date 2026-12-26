@@ -30,6 +30,21 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function isValidControlIcons(data) {
+      return !('customControlIcons' in data) || (
+        data.customControlIcons is map &&
+        data.customControlIcons.size() <= 10
+      );
+    }
+
+    function isValidPhoneApps(data) {
+      return !('customPhoneApps' in data) || (
+        data.customPhoneApps is list &&
+        data.customPhoneApps.size() <= 8 &&
+        (data.customPhoneApps.size() == 0 || data.customPhoneApps[0] is map)
+      );
+    }
+
     function isValidRigConfig(data) {
       return !('aiRigConfig' in data) || (
         data.aiRigConfig is map &&
@@ -54,6 +69,8 @@ service cloud.firestore {
         isOptBoundedString(data, 'customSkyDayUri', 500) &&
         isOptBoundedString(data, 'customSkyAfternoonUri', 500) &&
         isOptBoundedString(data, 'customSkyNightUri', 500) &&
+        isValidControlIcons(data) &&
+        isValidPhoneApps(data) &&
         data.renderQuality in ['BALANCED', 'HIGH', 'ULTRA'] &&
         data.chunkLoadRadius is int && data.chunkLoadRadius >= 1 && data.chunkLoadRadius <= 3 &&
         data.showColliders is bool &&
@@ -68,20 +85,21 @@ service cloud.firestore {
       return data.userId == userId &&
         data.projectId == projectId &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
-        data.category in ['BUILDING', 'ROAD', 'PROP', 'CHARACTER', 'VEHICLE', 'RAMP', 'TREE'] &&
+        data.category in ['BUILDING', 'ROAD', 'WATER', 'PROP', 'CHARACTER', 'VEHICLE', 'RAMP', 'TREE'] &&
         data.meshPreset is string && data.meshPreset.size() >= 1 && data.meshPreset.size() <= 60 &&
         isOptBoundedString(data, 'customObjPath', 500) &&
-        data.posX is number && data.posX >= -500 && data.posX <= 500 &&
-        data.posY is number && data.posY >= -100 && data.posY <= 500 &&
-        data.posZ is number && data.posZ >= -500 && data.posZ <= 500 &&
+        data.posX is number && data.posX >= -100000 && data.posX <= 100000 &&
+        data.posY is number && data.posY >= -10000 && data.posY <= 100000 &&
+        data.posZ is number && data.posZ >= -100000 && data.posZ <= 100000 &&
         data.rotY is number && data.rotY >= -360 && data.rotY <= 360 &&
-        data.scale is number && data.scale >= 0.1 && data.scale <= 20.0 &&
+        data.scale is number && data.scale > 0.0 && data.scale <= 100000.0 &&
         data.colorHex is string && data.colorHex.size() >= 4 && data.colorHex.size() <= 9 &&
         data.colliderEnabled is bool &&
-        data.colliderW is number && data.colliderW >= 0.1 && data.colliderW <= 100.0 &&
-        data.colliderH is number && data.colliderH >= 0.1 && data.colliderH <= 100.0 &&
-        data.colliderD is number && data.colliderD >= 0.1 && data.colliderD <= 100.0 &&
+        data.colliderW is number && data.colliderW > 0.0 && data.colliderW <= 100000.0 &&
+        data.colliderH is number && data.colliderH > 0.0 && data.colliderH <= 100000.0 &&
+        data.colliderD is number && data.colliderD > 0.0 && data.colliderD <= 100000.0 &&
         data.vehicleConfirmed is bool &&
+        (!('waterVolume' in data) || data.waterVolume is bool) &&
         data.aiRigReady is bool &&
         data.aiCarReady is bool &&
         isValidRigConfig(data) &&
@@ -95,8 +113,8 @@ service cloud.firestore {
         data.projectId == projectId &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
         data.presetType in ['RACE', 'CHECKPOINT', 'DELIVERY', 'TRIGGER'] &&
-        data.startX is number && data.startX >= -500 && data.startX <= 500 &&
-        data.startZ is number && data.startZ >= -500 && data.startZ <= 500 &&
+        data.startX is number && data.startX >= -100000 && data.startX <= 100000 &&
+        data.startZ is number && data.startZ >= -100000 && data.startZ <= 100000 &&
         data.startMessage is string && data.startMessage.size() <= 200 &&
         data.finishMessage is string && data.finishMessage.size() <= 200 &&
         data.waypoints is list && data.waypoints.size() <= 12 &&
@@ -123,6 +141,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'userId', 'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed',
           'customSkyDayUri', 'customSkyAfternoonUri', 'customSkyNightUri',
+          'customControlIcons', 'customPhoneApps',
           'renderQuality', 'chunkLoadRadius', 'showColliders', 'showCullingMap',
           'objectCount', 'missionCount', 'createdAt', 'updatedAt'
         ]);
@@ -135,6 +154,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed',
           'customSkyDayUri', 'customSkyAfternoonUri', 'customSkyNightUri',
+          'customControlIcons', 'customPhoneApps',
           'renderQuality', 'chunkLoadRadius', 'showColliders', 'showCullingMap',
           'objectCount', 'missionCount', 'updatedAt'
         ]);
@@ -158,7 +178,7 @@ service cloud.firestore {
             'userId', 'projectId', 'name', 'category', 'meshPreset', 'customObjPath',
             'posX', 'posY', 'posZ', 'rotY', 'scale', 'colorHex',
             'colliderEnabled', 'colliderW', 'colliderH', 'colliderD',
-            'vehicleConfirmed', 'aiRigReady', 'aiCarReady',
+            'vehicleConfirmed', 'waterVolume', 'aiRigReady', 'aiCarReady',
             'aiRigConfig', 'aiVehicleConfig', 'createdAt', 'updatedAt'
           ]);
 
@@ -172,7 +192,7 @@ service cloud.firestore {
             'name', 'category', 'meshPreset', 'customObjPath',
             'posX', 'posY', 'posZ', 'rotY', 'scale', 'colorHex',
             'colliderEnabled', 'colliderW', 'colliderH', 'colliderD',
-            'vehicleConfirmed', 'aiRigReady', 'aiCarReady',
+            'vehicleConfirmed', 'waterVolume', 'aiRigReady', 'aiCarReady',
             'aiRigConfig', 'aiVehicleConfig', 'updatedAt'
           ]);
 

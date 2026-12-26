@@ -152,6 +152,54 @@ test("Owner can create, list, update settings, and add objects/missions", async 
     })
   );
   await assertSucceeds(alice.collection(`users/${ALICE_UID}/projects/proj_1/missions`).get());
+
+  // Update custom mobile control icons & SMR custom phone apps
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1`).update({
+      customControlIcons: {
+        JOYSTICK: "/data/user/0/app/files/custom_controls/joy.png",
+        JUMP: "/data/user/0/app/files/custom_controls/jump.png",
+        PHONE: "/data/user/0/app/files/custom_controls/phone.png",
+      },
+      customPhoneApps: [
+        { id: "app_1", title: "Radio", message: "City Beats FM", colorHex: "#00E5FF" },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Add WATER volume & test unlimited scaling bounds (tiny 0.005x and giant 5000x)
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/objects/obj_water`).set({
+      userId: ALICE_UID,
+      projectId: "proj_1",
+      name: "Crystal Lagoon",
+      category: "WATER",
+      meshPreset: "water_plane",
+      posX: -12.0,
+      posY: 0.0,
+      posZ: 18.0,
+      rotY: 0.0,
+      scale: 0.005,
+      colorHex: "#0EA5E9",
+      colliderEnabled: false,
+      colliderW: 14.0,
+      colliderH: 0.6,
+      colliderD: 14.0,
+      vehicleConfirmed: false,
+      waterVolume: true,
+      aiRigReady: false,
+      aiCarReady: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/objects/obj_water`).update({
+      scale: 5000.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
 });
 
 test("Cross-user access and invalid/poisoned payloads are rejected", async () => {
@@ -183,6 +231,28 @@ test("Cross-user access and invalid/poisoned payloads are rejected", async () =>
   await assertFails(
     alice.doc(`users/${ALICE_UID}/projects/proj_1`).update({
       createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject non-positive scale
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1/objects/bad_scale`).set({
+      ...sampleCar(ALICE_UID, "proj_1", now),
+      scale: 0.0,
+    })
+  );
+
+  // Reject > 8 custom phone apps
+  const tooManyApps = Array.from({ length: 9 }, (_, i) => ({
+    id: `app_${i}`,
+    title: `App ${i}`,
+    message: "msg",
+    colorHex: "#00E5FF",
+  }));
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/projects/proj_1`).update({
+      customPhoneApps: tooManyApps,
       updatedAt: new Date(Date.now() - 500),
     })
   );

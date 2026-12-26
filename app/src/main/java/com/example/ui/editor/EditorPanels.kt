@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
@@ -40,8 +41,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RotateLeft
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Water
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -74,6 +78,8 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
@@ -84,6 +90,7 @@ import com.example.data.GameMission
 import com.example.data.GameProject
 import com.example.data.MissionPreset
 import com.example.data.MissionWaypoint
+import com.example.data.MobileControlSlot
 import com.example.data.ObjectCategory
 import com.example.data.RenderQuality
 import com.example.data.SceneObject
@@ -96,6 +103,7 @@ import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.SlateHairline
 import com.example.ui.theme.SlatePanelRaised
+import java.io.File
 
 @Composable
 fun AssetsDrawerPanel(
@@ -254,6 +262,8 @@ fun InspectorDrawerPanel(
     previewAnim: CharacterAnim,
     onPreviewAnim: (CharacterAnim) -> Unit,
     onNudge: (Float, Float, Float, Float, Float) -> Unit,
+    onSetScale: (Double) -> Unit,
+    onToggleWaterVolume: (Boolean) -> Unit,
     onColorChange: (String) -> Unit,
     onToggleCollider: () -> Unit,
     onDuplicate: () -> Unit,
@@ -378,6 +388,57 @@ fun InspectorDrawerPanel(
             }
         }
 
+        // Unlimited Scale Section (Tiny 0.001x to Giant 100,000x)
+        var scaleInput by remember(obj.id, obj.scale) {
+            mutableStateOf(
+                if (obj.scale >= 100) "%.0f".format(obj.scale)
+                else if (obj.scale >= 1) "%.2f".format(obj.scale)
+                else "%.3f".format(obj.scale)
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "UNLIMITED SCALE (${scaleInput}x)",
+                style = MaterialTheme.typography.labelSmall,
+                color = EngineCyan,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = scaleInput,
+                    onValueChange = { raw -> scaleInput = raw.filter { it.isDigit() || it == '.' }.take(9) },
+                    label = { Text("Exact Scale", style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f).testTag("inspector_scale_input")
+                )
+                Button(
+                    onClick = {
+                        val parsed = scaleInput.toDoubleOrNull()
+                        if (parsed != null && parsed > 0.0) onSetScale(parsed)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EngineCyan, contentColor = ObsidianVoid),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag("inspector_scale_apply_btn")
+                ) {
+                    Text("Set", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QuickScaleChip("÷2", Modifier.weight(1f)) { onSetScale((obj.scale * 0.5).coerceAtLeast(0.001)) }
+                QuickScaleChip("×2", Modifier.weight(1f)) { onSetScale(obj.scale * 2.0) }
+                QuickScaleChip("×10", Modifier.weight(1f)) { onSetScale(obj.scale * 10.0) }
+                QuickScaleChip("1×", Modifier.weight(1f)) { onSetScale(1.0) }
+            }
+        }
+
         // Transform Controls (Move / Rotate / Scale)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -390,8 +451,40 @@ fun InspectorDrawerPanel(
             NudgeBtn(Icons.Default.KeyboardArrowDown, "Z+") { onNudge(0f, 0f, 2f, 0f, 0f) }
             NudgeBtn(Icons.Default.RotateLeft, "L") { onNudge(0f, 0f, 0f, -15f, 0f) }
             NudgeBtn(Icons.Default.RotateRight, "R") { onNudge(0f, 0f, 0f, 15f, 0f) }
-            NudgeBtn(Icons.Default.ZoomOut, "-") { onNudge(0f, 0f, 0f, 0f, -0.15f) }
-            NudgeBtn(Icons.Default.ZoomIn, "+") { onNudge(0f, 0f, 0f, 0f, 0.15f) }
+            NudgeBtn(Icons.Default.ZoomOut, "-") { onNudge(0f, 0f, 0f, 0f, -0.25f) }
+            NudgeBtn(Icons.Default.ZoomIn, "+") { onNudge(0f, 0f, 0f, 0f, 0.25f) }
+        }
+
+        // Water Volume Toggle (turn ANY imported/placed model into swimmable water!)
+        if (obj.categoryEnum != ObjectCategory.CHARACTER && obj.categoryEnum != ObjectCategory.VEHICLE) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (obj.actsAsWater) Color(0xFF0EA5E9).copy(alpha = 0.20f) else SlatePanelRaised,
+                border = BorderStroke(1.dp, if (obj.actsAsWater) Color(0xFF0EA5E9) else SlateHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Water, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text("Water Volume (Swim Zone)", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            Text("Enter in Play mode to swim automatically", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                        }
+                    }
+                    Switch(
+                        checked = obj.actsAsWater,
+                        onCheckedChange = onToggleWaterVolume,
+                        modifier = Modifier.testTag("inspector_water_toggle")
+                    )
+                }
+            }
         }
 
         // Color swatches + Collider toggle
@@ -417,6 +510,26 @@ fun InspectorDrawerPanel(
                 Spacer(modifier = Modifier.width(6.dp))
                 Switch(checked = obj.colliderEnabled, onCheckedChange = { onToggleCollider() })
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickScaleChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = SlatePanelRaised,
+        border = BorderStroke(1.dp, EngineCyan.copy(alpha = 0.45f)),
+        modifier = modifier
+            .height(36.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = EngineCyan, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -659,6 +772,125 @@ private fun MissionEditorDialog(
             TextButton(onClick = onDismiss) { Text("Cancel", color = InkSecondary) }
         }
     )
+}
+
+@Composable
+fun ControlsDrawerPanel(
+    project: GameProject,
+    onPickControlImage: (MobileControlSlot) -> Unit,
+    onResetControlImage: (MobileControlSlot) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 270.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Default.Gamepad, contentDescription = null, tint = EngineViolet, modifier = Modifier.size(18.dp))
+                Text("MOBILE CONTROLS & HUD", style = MaterialTheme.typography.labelLarge, color = EngineViolet)
+            }
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = EngineEmerald.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, EngineEmerald.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Default.Smartphone, contentDescription = null, tint = EngineEmerald, modifier = Modifier.size(12.dp))
+                    Text("MOBILE ONLY", style = MaterialTheme.typography.labelSmall, color = EngineEmerald)
+                }
+            }
+        }
+
+        Text(
+            text = "Replace Joystick, Jump, Car, Sit, Run, Look Up, or SMR Phone icons with your own images.",
+            style = MaterialTheme.typography.labelSmall,
+            color = InkSecondary
+        )
+
+        MobileControlSlot.entries.forEach { slot ->
+            val customPath = project.customIconFor(slot)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SlatePanelRaised,
+                border = BorderStroke(1.dp, if (customPath != null) EngineCyan.copy(alpha = 0.55f) else SlateHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(EngineCyan.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (customPath != null) {
+                                AsyncImage(
+                                    model = File(customPath),
+                                    contentDescription = slot.label,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(38.dp).clip(CircleShape)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (slot == MobileControlSlot.PHONE) Icons.Default.Smartphone else Icons.Default.Gamepad,
+                                    contentDescription = slot.label,
+                                    tint = EngineCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(slot.label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            Text(
+                                text = if (customPath != null) "Custom image active" else "Default engine icon",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (customPath != null) EngineEmerald else InkSecondary
+                            )
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = { onPickControlImage(slot) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, EngineCyan.copy(alpha = 0.65f)),
+                            modifier = Modifier.testTag("pick_control_icon_${slot.key}")
+                        ) {
+                            Text("Change", style = MaterialTheme.typography.labelSmall, color = EngineCyan)
+                        }
+                        if (customPath != null) {
+                            IconButton(
+                                onClick = { onResetControlImage(slot) },
+                                modifier = Modifier.testTag("reset_control_icon_${slot.key}")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Reset ${slot.label}", tint = InkSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

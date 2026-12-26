@@ -2,7 +2,7 @@
   "entities": {
     "GameProject": {
       "title": "GameProject",
-      "description": "An open-world no-code 3D game project created in FAYSAL OWGE.",
+      "description": "A mobile-only open-world no-code 3D game project created in FAYSAL OWGE.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
@@ -14,26 +14,28 @@
         "customSkyDayUri": { "type": "string" },
         "customSkyAfternoonUri": { "type": "string" },
         "customSkyNightUri": { "type": "string" },
+        "customControlIcons": { "type": "object", "description": "Map of mobile control slot keys to local custom image paths." },
+        "customPhoneApps": { "type": "array", "description": "Custom apps added to the in-game SMR Mobile phone (max 8)." },
         "renderQuality": { "type": "string", "enum": ["BALANCED", "HIGH", "ULTRA"] },
         "chunkLoadRadius": { "type": "integer" },
         "showColliders": { "type": "boolean" },
         "showCullingMap": { "type": "boolean" },
         "objectCount": { "type": "integer" },
         "missionCount": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "name", "skyPhase", "autoCycle", "cycleSpeed", "renderQuality", "chunkLoadRadius", "showColliders", "showCullingMap", "objectCount", "missionCount", "createdAt", "updatedAt"]
     },
     "SceneObject": {
       "title": "SceneObject",
-      "description": "A placed 3D entity (building, road, prop, character, or vehicle) in an open-world project.",
+      "description": "A placed 3D entity (building, road, water, prop, character, or vehicle) in an open-world project.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "projectId": { "type": "string" },
         "name": { "type": "string" },
-        "category": { "type": "string", "enum": ["BUILDING", "ROAD", "PROP", "CHARACTER", "VEHICLE", "RAMP", "TREE"] },
+        "category": { "type": "string", "enum": ["BUILDING", "ROAD", "WATER", "PROP", "CHARACTER", "VEHICLE", "RAMP", "TREE"] },
         "meshPreset": { "type": "string" },
         "customObjPath": { "type": "string" },
         "posX": { "type": "number" },
@@ -47,6 +49,7 @@
         "colliderH": { "type": "number" },
         "colliderD": { "type": "number" },
         "vehicleConfirmed": { "type": "boolean" },
+        "waterVolume": { "type": "boolean" },
         "aiRigReady": { "type": "boolean" },
         "aiCarReady": { "type": "boolean" },
         "aiRigConfig": { "type": "object" },

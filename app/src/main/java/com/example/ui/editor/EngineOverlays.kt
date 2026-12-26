@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -53,16 +54,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.offset
+import coil.compose.AsyncImage
 import com.example.data.CharacterAnim
 import com.example.data.EngineTelemetry
 import com.example.data.GameMission
+import com.example.data.MobileControlSlot
 import com.example.data.ObjectCategory
 import com.example.data.SceneObject
 import com.example.engine.OpenWorldRenderer
+import java.io.File
+import kotlin.math.roundToInt
 import com.example.ui.theme.EngineAmber
 import com.example.ui.theme.EngineCyan
 import com.example.ui.theme.EngineEmerald
@@ -314,9 +322,10 @@ private fun AiActionButton(
     }
 }
 
-/** Smooth virtual thumb joystick for GTA-style playtest movement & car steering. */
+/** Smooth virtual thumb joystick for mobile playtest movement & car steering. Supports custom uploaded knob image. */
 @Composable
 fun VirtualJoystick(
+    customKnobImagePath: String? = null,
     onVectorChange: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -327,7 +336,7 @@ fun VirtualJoystick(
         modifier = modifier
             .size(124.dp)
             .clip(CircleShape)
-            .background(SlatePanelGlass.copy(alpha = 0.7f))
+            .background(SlatePanelGlass.copy(alpha = 0.72f))
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragEnd = {
@@ -351,7 +360,8 @@ fun VirtualJoystick(
                     )
                 }
             }
-            .testTag("virtual_joystick")
+            .testTag("virtual_joystick"),
+        contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
@@ -359,19 +369,34 @@ fun VirtualJoystick(
                 radius = size.minDimension * 0.48f,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f)
             )
-            drawCircle(
-                color = EngineCyan.copy(alpha = 0.82f),
-                radius = size.minDimension * 0.21f,
-                center = center + knobOffset
+            if (customKnobImagePath.isNullOrBlank()) {
+                drawCircle(
+                    color = EngineCyan.copy(alpha = 0.85f),
+                    radius = size.minDimension * 0.21f,
+                    center = center + knobOffset
+                )
+            }
+        }
+        if (!customKnobImagePath.isNullOrBlank()) {
+            AsyncImage(
+                model = File(customKnobImagePath),
+                contentDescription = "Custom Joystick Knob",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .offset { IntOffset(knobOffset.x.roundToInt(), knobOffset.y.roundToInt()) }
+                    .size(54.dp)
+                    .clip(CircleShape)
             )
         }
     }
 }
 
-/** Playtest controls on the right: Jump, Crouch/Sit, Look Up, Run, Enter/Exit Car, Nitro. */
+/** Playtest controls on the right: SMR Phone, Jump, Crouch/Sit, Look Up, Run, Enter/Exit Car, Nitro. */
 @Composable
 fun PlaytestActionCluster(
     telemetry: EngineTelemetry,
+    customControlIcons: Map<String, String> = emptyMap(),
+    onOpenPhone: () -> Unit,
     onJump: () -> Unit,
     onToggleCrouch: () -> Unit,
     onToggleLookUp: () -> Unit,
@@ -401,19 +426,56 @@ fun PlaytestActionCluster(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PlayBtn(Icons.Default.DirectionsCar, if (inCar) "EXIT" else "CAR", EngineAmber, onToggleCar, "play_car_btn")
             PlayBtn(
-                if (inCar) Icons.Default.Bolt else Icons.Default.DirectionsRun,
-                if (inCar) "NITRO" else "RUN",
-                if (inCar) EngineViolet else EngineEmerald,
-                if (inCar) onToggleTurbo else onToggleRun,
-                "play_run_btn"
+                icon = Icons.Default.Smartphone,
+                label = "SMR",
+                tint = EngineCyan,
+                customImagePath = customControlIcons[MobileControlSlot.PHONE.key],
+                onClick = onOpenPhone,
+                testTag = "play_smr_phone_btn"
+            )
+            PlayBtn(
+                icon = Icons.Default.DirectionsCar,
+                label = if (inCar) "EXIT" else "CAR",
+                tint = EngineAmber,
+                customImagePath = customControlIcons[MobileControlSlot.CAR.key],
+                onClick = onToggleCar,
+                testTag = "play_car_btn"
+            )
+            PlayBtn(
+                icon = if (inCar) Icons.Default.Bolt else Icons.Default.DirectionsRun,
+                label = if (inCar) "NITRO" else "RUN",
+                tint = if (inCar) EngineViolet else EngineEmerald,
+                customImagePath = customControlIcons[MobileControlSlot.RUN.key],
+                onClick = if (inCar) onToggleTurbo else onToggleRun,
+                testTag = "play_run_btn"
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PlayBtn(Icons.Default.Visibility, "UP", Color(0xFF94A3B8), onToggleLookUp, "play_lookup_btn")
-            PlayBtn(Icons.Default.AccessibilityNew, "SIT", Color(0xFF94A3B8), onToggleCrouch, "play_crouch_btn")
-            PlayBtn(Icons.Default.ArrowUpward, "JUMP", EngineCyan, onJump, "play_jump_btn")
+            PlayBtn(
+                icon = Icons.Default.Visibility,
+                label = "UP",
+                tint = Color(0xFF94A3B8),
+                customImagePath = customControlIcons[MobileControlSlot.LOOKUP.key],
+                onClick = onToggleLookUp,
+                testTag = "play_lookup_btn"
+            )
+            PlayBtn(
+                icon = Icons.Default.AccessibilityNew,
+                label = "SIT",
+                tint = Color(0xFF94A3B8),
+                customImagePath = customControlIcons[MobileControlSlot.CROUCH.key],
+                onClick = onToggleCrouch,
+                testTag = "play_crouch_btn"
+            )
+            PlayBtn(
+                icon = Icons.Default.ArrowUpward,
+                label = if (telemetry.isSwimming) "SWIM" else "JUMP",
+                tint = EngineCyan,
+                customImagePath = customControlIcons[MobileControlSlot.JUMP.key],
+                onClick = onJump,
+                testTag = "play_jump_btn"
+            )
         }
     }
 }
@@ -423,25 +485,47 @@ private fun PlayBtn(
     icon: ImageVector,
     label: String,
     tint: Color,
+    customImagePath: String? = null,
     onClick: () -> Unit,
     testTag: String
 ) {
     Surface(
         shape = CircleShape,
         color = SlatePanelGlass,
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.65f)),
+        border = BorderStroke(1.5.dp, tint.copy(alpha = 0.7f)),
         modifier = Modifier
             .size(54.dp)
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White)
+        if (!customImagePath.isNullOrBlank()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AsyncImage(
+                    model = File(customImagePath),
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(ObsidianVoid.copy(alpha = 0.65f))
+                        .padding(vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White)
+            }
         }
     }
 }

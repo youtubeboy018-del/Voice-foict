@@ -28,7 +28,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,10 +58,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EditorPanel
+import com.example.data.MobileControlSlot
 import com.example.data.ObjectCategory
 import com.example.data.SkyPhase
 import com.example.engine.OpenWorldRenderer
 import com.example.engine.OpenWorldViewport
+import com.example.ui.theme.EngineViolet
 import com.example.ui.theme.EngineAmber
 import com.example.ui.theme.EngineCyan
 import com.example.ui.theme.EngineEmerald
@@ -91,6 +95,8 @@ fun EditorScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingImportCategory by remember { mutableStateOf(ObjectCategory.CHARACTER) }
     var pendingSkyPhase by remember { mutableStateOf(SkyPhase.AFTERNOON) }
+    var pendingControlSlot by remember { mutableStateOf(MobileControlSlot.JOYSTICK) }
+    var showSmrPhone by remember { mutableStateOf(false) }
 
     val renderer = remember {
         OpenWorldRenderer(
@@ -101,7 +107,9 @@ fun EditorScreen(
     }
 
     BackHandler {
-        if (isPlaytest) {
+        if (showSmrPhone) {
+            showSmrPhone = false
+        } else if (isPlaytest) {
             viewModel.setPlaytest(false)
         } else if (activePanel != EditorPanel.NONE) {
             viewModel.setPanel(EditorPanel.NONE)
@@ -116,6 +124,15 @@ fun EditorScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.uploadCustomSkyImage(context, uri, pendingSkyPhase)
+        }
+    }
+
+    // Zero-permission Photo Picker for custom mobile control button/joystick images
+    val controlIconPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.uploadCustomControlIcon(context, uri, pendingControlSlot)
         }
     }
 
@@ -254,13 +271,29 @@ fun EditorScreen(
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                                 }
                                 Column {
-                                    Text(
-                                        text = project.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = project.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = EngineEmerald.copy(alpha = 0.2f),
+                                            border = BorderStroke(1.dp, EngineEmerald.copy(alpha = 0.55f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Icon(Icons.Default.Smartphone, contentDescription = null, tint = EngineEmerald, modifier = Modifier.size(10.dp))
+                                                Text("MOBILE", style = MaterialTheme.typography.labelSmall, color = EngineEmerald)
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = "${telemetry.fps} FPS • CHUNKS ${telemetry.loadedChunks}/25 • CULLED ${telemetry.culledChunks} • ${telemetry.totalTriangles}△",
                                         style = MaterialTheme.typography.labelSmall,
@@ -277,6 +310,7 @@ fun EditorScreen(
                                     .clickable {
                                         val next = !isPlaytest
                                         if (next) renderer.resetPlaytestFromScene()
+                                        else showSmrPhone = false
                                         viewModel.setPlaytest(next)
                                     }
                                     .testTag("toggle_playtest_btn")
@@ -366,6 +400,46 @@ fun EditorScreen(
 
                 // Bottom Overlay: Playtest HUD vs Editor Dock
                 if (isPlaytest) {
+                    if (showSmrPhone) {
+                        SmrMobilePhoneOverlay(
+                            project = project,
+                            telemetry = telemetry,
+                            missions = missions,
+                            onStartMission = { m ->
+                                renderer.startMissionFromPhone(m.id)
+                            },
+                            onAbortMission = {
+                                renderer.abortActiveMission()
+                            },
+                            onSelectSkyPhase = { phase ->
+                                viewModel.updateSkyPhase(phase)
+                            },
+                            onEnterNearestCar = {
+                                val carName = renderer.summonAndEnterNearestCar()
+                                if (carName != null) {
+                                    viewModel.showMissionBanner("Entered $carName!", false)
+                                } else {
+                                    viewModel.showMissionBanner("No vehicles in scene yet.", false)
+                                }
+                            },
+                            onAddCustomApp = { title, message, colorHex ->
+                                viewModel.addCustomPhoneApp(title, message, colorHex)
+                            },
+                            onDeleteCustomApp = { appId ->
+                                viewModel.deleteCustomPhoneApp(appId)
+                            },
+                            onCustomAppLaunch = { app ->
+                                if (app.message.isNotBlank()) {
+                                    viewModel.showMissionBanner("${app.title}: ${app.message}", false)
+                                }
+                            },
+                            onClose = { showSmrPhone = false },
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 16.dp, bottom = 36.dp)
+                        )
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -376,6 +450,7 @@ fun EditorScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         VirtualJoystick(
+                            customKnobImagePath = project.customIconFor(MobileControlSlot.JOYSTICK),
                             onVectorChange = { vx, vy ->
                                 renderer.joyX = vx
                                 renderer.joyY = vy
@@ -383,6 +458,8 @@ fun EditorScreen(
                         )
                         PlaytestActionCluster(
                             telemetry = telemetry,
+                            customControlIcons = project.customControlIcons,
+                            onOpenPhone = { showSmrPhone = !showSmrPhone },
                             onJump = { renderer.wantsJump = true },
                             onToggleCrouch = { renderer.wantsCrouch = !renderer.wantsCrouch },
                             onToggleLookUp = { renderer.wantsLookUp = !renderer.wantsLookUp },
@@ -432,6 +509,12 @@ fun EditorScreen(
                                             onNudge = { dx, dy, dz, dRot, dScale ->
                                                 viewModel.nudgeSelected(dx, dy, dz, dRot, dScale)
                                             },
+                                            onSetScale = { nextScale ->
+                                                selectedObj?.let { viewModel.setObjectScale(it, nextScale) }
+                                            },
+                                            onToggleWaterVolume = { enabled ->
+                                                selectedObj?.let { viewModel.setObjectWaterVolume(it, enabled) }
+                                            },
                                             onColorChange = { hex ->
                                                 selectedObj?.let { viewModel.updateObjectColor(it, hex) }
                                             },
@@ -451,6 +534,18 @@ fun EditorScreen(
                                                 viewModel.saveMission(id, title, preset, sx, sz, sMsg, fMsg, wps, reward, limit, auto)
                                             },
                                             onDeleteMission = { viewModel.deleteMission(it) }
+                                        )
+                                        EditorPanel.CONTROLS -> ControlsDrawerPanel(
+                                            project = project,
+                                            onPickControlImage = { slot ->
+                                                pendingControlSlot = slot
+                                                controlIconPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            onResetControlImage = { slot ->
+                                                viewModel.resetControlIcon(slot)
+                                            }
                                         )
                                         EditorPanel.SKY_GFX -> SkyAndGraphicsDrawerPanel(
                                             project = project,
@@ -494,6 +589,9 @@ fun EditorScreen(
                                 }
                                 DockTabBtn(Icons.Default.Flag, "Missions", activePanel == EditorPanel.MISSIONS, EngineAmber, "dock_missions_btn") {
                                     viewModel.setPanel(EditorPanel.MISSIONS)
+                                }
+                                DockTabBtn(Icons.Default.Gamepad, "Controls", activePanel == EditorPanel.CONTROLS, EngineViolet, "dock_controls_btn") {
+                                    viewModel.setPanel(EditorPanel.CONTROLS)
                                 }
                                 DockTabBtn(Icons.Default.WbSunny, "Sky/GFX", activePanel == EditorPanel.SKY_GFX, EngineEmerald, "dock_sky_btn") {
                                     viewModel.setPanel(EditorPanel.SKY_GFX)
@@ -540,7 +638,7 @@ private fun DockTabBtn(
             .testTag(testTag)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -553,7 +651,8 @@ private fun DockTabBtn(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (active) accent else InkSecondary
+                color = if (active) accent else InkSecondary,
+                maxLines = 1
             )
         }
     }

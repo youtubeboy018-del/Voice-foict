@@ -11,6 +11,7 @@ import com.example.data.AiRigProfile
 import com.example.data.AiVehicleProfile
 import com.example.data.AssetPreset
 import com.example.data.CharacterAnim
+import com.example.data.CustomPhoneApp
 import com.example.data.EditorPanel
 import com.example.data.EngineRepository
 import com.example.data.EngineTelemetry
@@ -18,6 +19,7 @@ import com.example.data.GameMission
 import com.example.data.GameProject
 import com.example.data.MissionPreset
 import com.example.data.MissionWaypoint
+import com.example.data.MobileControlSlot
 import com.example.data.ObjectCategory
 import com.example.data.RenderQuality
 import com.example.data.SceneObject
@@ -225,13 +227,15 @@ class EngineViewModel(
                 colliderH = preset.colliderH,
                 colliderD = preset.colliderD,
                 vehicleConfirmed = preset.vehicleConfirmed,
+                waterVolume = (preset.category == ObjectCategory.WATER),
                 aiRigConfig = if (preset.category == ObjectCategory.CHARACTER) AiRigProfile() else null,
                 aiVehicleConfig = if (preset.vehicleConfirmed) AiVehicleProfile() else null
             ).onSuccess { newId ->
                 _selectedObjectId.value = newId
-                _toastMessage.value = "${preset.name} added to scene."
-                if (preset.category == ObjectCategory.VEHICLE) {
-                    _toastMessage.value = "${preset.name} spawned! Tap AI Enhance on the right to tune wheels."
+                _toastMessage.value = when (preset.category) {
+                    ObjectCategory.VEHICLE -> "${preset.name} spawned! Tap AI Enhance on the right to tune wheels."
+                    ObjectCategory.WATER -> "${preset.name} added! Enter it in Play mode to swim."
+                    else -> "${preset.name} added to scene."
                 }
             }.onFailure {
                 _toastMessage.value = it.localizedMessage ?: "Failed to add object."
@@ -290,6 +294,7 @@ class EngineViewModel(
                     colliderH = h,
                     colliderD = d,
                     vehicleConfirmed = false,
+                    waterVolume = (importAsCategory == ObjectCategory.WATER),
                     aiRigConfig = if (importAsCategory == ObjectCategory.CHARACTER) AiRigProfile() else null
                 ).onSuccess { newId ->
                     _selectedObjectId.value = newId
@@ -323,16 +328,56 @@ class EngineViewModel(
     fun nudgeSelected(dx: Float, dy: Float, dz: Float, dRot: Float, dScale: Float) {
         val ready = sceneState.value as? EditorSceneState.Ready ?: return
         val obj = ready.objects.firstOrNull { it.id == _selectedObjectId.value } ?: return
+        val nextScale = (obj.scale + dScale).coerceIn(0.001, 100000.0)
         val updates = mapOf<String, Any>(
-            "posX" to (obj.posX + dx).coerceIn(-58.0, 58.0),
-            "posY" to (obj.posY + dy).coerceIn(0.0, 40.0),
-            "posZ" to (obj.posZ + dz).coerceIn(-58.0, 58.0),
+            "posX" to (obj.posX + dx).coerceIn(-100000.0, 100000.0),
+            "posY" to (obj.posY + dy).coerceIn(-10000.0, 100000.0),
+            "posZ" to (obj.posZ + dz).coerceIn(-100000.0, 100000.0),
             "rotY" to (((obj.rotY + dRot) + 360.0) % 360.0),
-            "scale" to (obj.scale + dScale).coerceIn(0.3, 6.0)
+            "scale" to nextScale
         )
         viewModelScope.launch {
             repository.updateSceneObject(projectId, obj.id, updates)
         }
+    }
+
+    fun setObjectScale(obj: SceneObject, newScale: Double) {
+        if (!newScale.isFinite() || newScale <= 0.0) {
+            _toastMessage.value = "Scale must be a positive number."
+            return
+        }
+        val safeScale = newScale.coerceIn(0.001, 100000.0)
+        viewModelScope.launch {
+            repository.updateSceneObject(projectId, obj.id, mapOf("scale" to safeScale))
+                .onSuccess {
+                    _toastMessage.value = "Scale set to ${formatScale(safeScale)}x"
+                }
+        }
+    }
+
+    fun setObjectWaterVolume(obj: SceneObject, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSceneObject(
+                projectId,
+                obj.id,
+                mapOf(
+                    "waterVolume" to enabled,
+                    "colliderEnabled" to !enabled
+                )
+            ).onSuccess {
+                _toastMessage.value = if (enabled) {
+                    "${obj.name} is now swimmable water!"
+                } else {
+                    "${obj.name} converted back to solid."
+                }
+            }
+        }
+    }
+
+    private fun formatScale(s: Double): String = when {
+        s >= 100 -> "%.0f".format(s)
+        s >= 1 -> "%.2f".format(s)
+        else -> "%.3f".format(s)
     }
 
     fun updateObjectColor(obj: SceneObject, colorHex: String) {
@@ -367,6 +412,7 @@ class EngineViewModel(
                 colliderH = obj.colliderH.toFloat(),
                 colliderD = obj.colliderD.toFloat(),
                 vehicleConfirmed = obj.vehicleConfirmed,
+                waterVolume = obj.waterVolume,
                 aiRigConfig = if (obj.aiRigConfig != null) obj.rigProfile else null,
                 aiVehicleConfig = if (obj.aiVehicleConfig != null) obj.vehicleProfile else null
             ).onSuccess { newId ->
@@ -539,6 +585,69 @@ class EngineViewModel(
             }.onFailure {
                 _toastMessage.value = it.localizedMessage ?: "Could not load skybox image."
             }
+        }
+    }
+
+    fun uploadCustomControlIcon(context: Context, uri: Uri, slot: MobileControlSlot) {
+        val ready = sceneState.value as? EditorSceneState.Ready ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                ObjMeshParser.copyControlImageToInternal(context, uri, slot.key)
+            }
+            res.onSuccess { localPath ->
+                val updated = ready.project.customControlIcons.toMutableMap().apply {
+                    put(slot.key, localPath)
+                }
+                repository.updateProjectSettings(projectId, mapOf("customControlIcons" to updated))
+                    .onSuccess {
+                        _toastMessage.value = "${slot.label} button image updated!"
+                    }
+                    .onFailure {
+                        _toastMessage.value = it.localizedMessage ?: "Failed to save control icon."
+                    }
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage ?: "Could not read selected image."
+            }
+        }
+    }
+
+    fun resetControlIcon(slot: MobileControlSlot) {
+        val ready = sceneState.value as? EditorSceneState.Ready ?: return
+        val updated = ready.project.customControlIcons.toMutableMap().apply {
+            remove(slot.key)
+        }
+        viewModelScope.launch {
+            repository.updateProjectSettings(projectId, mapOf("customControlIcons" to updated))
+                .onSuccess { _toastMessage.value = "${slot.label} reset to default icon." }
+        }
+    }
+
+    fun addCustomPhoneApp(title: String, message: String, colorHex: String) {
+        val ready = sceneState.value as? EditorSceneState.Ready ?: return
+        val current = ready.project.parsedPhoneApps
+        if (current.size >= 8) {
+            _toastMessage.value = "Maximum 8 custom SMR apps reached."
+            return
+        }
+        val next = current + CustomPhoneApp(
+            id = "app_${System.currentTimeMillis()}",
+            title = title.trim().take(24),
+            message = message.trim().take(160),
+            colorHex = colorHex.take(9)
+        )
+        viewModelScope.launch {
+            repository.updateProjectSettings(projectId, mapOf("customPhoneApps" to next.map { it.toMap() }))
+                .onSuccess { _toastMessage.value = "\"$title\" added to SMR Mobile!" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not save SMR app." }
+        }
+    }
+
+    fun deleteCustomPhoneApp(appId: String) {
+        val ready = sceneState.value as? EditorSceneState.Ready ?: return
+        val next = ready.project.parsedPhoneApps.filterNot { it.id == appId }
+        viewModelScope.launch {
+            repository.updateProjectSettings(projectId, mapOf("customPhoneApps" to next.map { it.toMap() }))
+                .onSuccess { _toastMessage.value = "App removed from SMR Mobile." }
         }
     }
 

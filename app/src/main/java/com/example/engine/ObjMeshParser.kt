@@ -182,6 +182,22 @@ object ObjMeshParser {
         }
     }
 
+    fun copyControlImageToInternal(context: Context, uri: Uri, slotKey: String): Result<String> {
+        return try {
+            val dir = File(context.filesDir, "custom_controls").apply { mkdirs() }
+            val safeSlot = slotKey.lowercase().replace(Regex("[^a-z0-9_]"), "_")
+            val outFile = File(dir, "ctrl_${safeSlot}_${System.currentTimeMillis()}.png")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return Result.failure(IllegalStateException("Unable to read selected control image."))
+            Result.success(outFile.absolutePath)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private fun resolveDisplayName(context: Context, uri: Uri): String? {
         return try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

@@ -100,6 +100,7 @@ class OpenWorldRenderer(
     private var vehicleSpeed = 0f
     private var vehicleSteerDeg = 0f
     private var wheelSpinRad = 0f
+    private var isPlayerSwimming = false
 
     // Mission runtime state
     private var activeMissionId: String? = null
@@ -160,9 +161,47 @@ class OpenWorldRenderer(
         playerVelY = 0f
         drivingVehicleId = null
         vehicleSpeed = 0f
+        isPlayerSwimming = false
         activeMissionId = null
         activeWaypointIdx = 0
         completedMissions.clear()
+    }
+
+    fun startMissionFromPhone(missionId: String): String? {
+        val m = missions.firstOrNull { it.id == missionId } ?: return null
+        completedMissions.remove(m.id)
+        activeMissionId = m.id
+        activeWaypointIdx = 0
+        playerX = m.startX.toFloat()
+        playerZ = m.startZ.toFloat()
+        playerY = 0f
+        playerVelY = 0f
+        val msg = m.startMessage.ifBlank { "${m.title} started!" }
+        onMissionBanner(msg, false)
+        return m.title
+    }
+
+    fun abortActiveMission(): Boolean {
+        val had = activeMissionId != null
+        activeMissionId = null
+        activeWaypointIdx = 0
+        if (had) onMissionBanner("Mission cancelled.", false)
+        return had
+    }
+
+    fun summonAndEnterNearestCar(): String? {
+        val nearestCar = sceneObjects
+            .filter { it.vehicleConfirmed || it.categoryEnum == ObjectCategory.VEHICLE }
+            .minByOrNull { distSq(playerX, playerZ, it.posX.toFloat(), it.posZ.toFloat()) }
+            ?: return null
+        playerX = nearestCar.posX.toFloat()
+        playerZ = nearestCar.posZ.toFloat()
+        playerY = nearestCar.posY.toFloat()
+        playerYawDeg = nearestCar.rotY.toFloat()
+        drivingVehicleId = nearestCar.id
+        vehicleSpeed = 0f
+        isPlayerSwimming = false
+        return nearestCar.name
     }
 
     fun toggleEnterExitVehicle(): String? {
@@ -394,6 +433,10 @@ class OpenWorldRenderer(
                     activeAnim = activeAnim,
                     drivingVehicleName = carName,
                     vehicleSpeedKmh = abs(vehicleSpeed * 3.6f).toInt(),
+                    isSwimming = isPlayerSwimming,
+                    activeMissionId = activeMissionId,
+                    activeWaypointIdx = activeWaypointIdx,
+                    completedMissionIds = completedMissions.toSet(),
                     activeChunks = chunkStatuses
                 )
             )
@@ -435,9 +478,21 @@ class OpenWorldRenderer(
                 vehicleSpeed *= -0.25f
             }
             wheelSpinRad += (vehicleSpeed / profile.wheelRadius.coerceAtLeast(0.2f)) * dt
+            isPlayerSwimming = false
             activeAnim = CharacterAnim.CROUCH
         } else {
-            val speed = if (wantsRun) 11.5f else if (wantsCrouch) 3.2f else 6.8f
+            val waterObj = findWaterAt(playerX, playerZ)
+            val waterSurfaceY = waterObj?.let {
+                it.posY.toFloat() + (it.colliderH.toFloat() * it.scale.toFloat().coerceAtLeast(0.001f) * 0.6f)
+            }
+            val inWater = waterSurfaceY != null && playerY <= (waterSurfaceY + 0.55f)
+            isPlayerSwimming = inWater
+
+            val speed = if (inWater) {
+                if (wantsRun) 6.6f else 4.5f
+            } else {
+                if (wantsRun) 11.5f else if (wantsCrouch) 3.2f else 6.8f
+            }
             if (mag > 0.08f) {
                 val nx = moveX / mag
                 val nz = moveZ / mag
@@ -450,18 +505,30 @@ class OpenWorldRenderer(
                 playerYawDeg = Math.toDegrees(atan2(nx.toDouble(), nz.toDouble())).toFloat()
             }
 
-            if (wantsJump && playerY <= 0.02f) {
-                playerVelY = 8.4f
-                wantsJump = false
-            }
-            playerVelY -= 21f * dt
-            playerY += playerVelY * dt
-            if (playerY <= 0f) {
-                playerY = 0f
+            if (inWater && waterSurfaceY != null) {
+                val targetY = waterSurfaceY - 0.15f + sin(animTime * 3.2f) * 0.06f
+                playerY += (targetY - playerY) * (6f * dt).coerceIn(0f, 1f)
                 playerVelY = 0f
+                if (wantsJump) {
+                    playerVelY = 6.4f
+                    playerY = waterSurfaceY + 0.72f
+                    wantsJump = false
+                }
+            } else {
+                if (wantsJump && playerY <= 0.02f) {
+                    playerVelY = 8.4f
+                    wantsJump = false
+                }
+                playerVelY -= 21f * dt
+                playerY += playerVelY * dt
+                if (playerY <= 0f) {
+                    playerY = 0f
+                    playerVelY = 0f
+                }
             }
 
             activeAnim = when {
+                inWater -> CharacterAnim.SWIM
                 playerY > 0.15f -> CharacterAnim.JUMP
                 wantsCrouch -> CharacterAnim.CROUCH
                 wantsLookUp -> CharacterAnim.LOOK_UP
@@ -472,6 +539,19 @@ class OpenWorldRenderer(
         }
 
         checkMissionTriggers()
+    }
+
+    private fun findWaterAt(x: Float, z: Float): SceneObject? {
+        for (obj in sceneObjects) {
+            if (!obj.actsAsWater) continue
+            val s = obj.scale.toFloat().coerceAtLeast(0.001f)
+            val hw = obj.colliderW.toFloat() * s * 0.5f
+            val hd = obj.colliderD.toFloat() * s * 0.5f
+            if (abs(x - obj.posX.toFloat()) <= hw && abs(z - obj.posZ.toFloat()) <= hd) {
+                return obj
+            }
+        }
+        return null
     }
 
     private fun checkMissionTriggers() {
@@ -513,9 +593,9 @@ class OpenWorldRenderer(
 
     private fun hitsSolidCollider(x: Float, z: Float, radius: Float, excludeId: String? = null): Boolean {
         for (obj in sceneObjects) {
-            if (!obj.colliderEnabled || obj.id == excludeId) continue
+            if (!obj.colliderEnabled || obj.id == excludeId || obj.actsAsWater) continue
             if (obj.categoryEnum == ObjectCategory.ROAD || obj.categoryEnum == ObjectCategory.CHARACTER || obj.categoryEnum == ObjectCategory.RAMP) continue
-            val s = obj.scale.toFloat().coerceAtLeast(0.2f)
+            val s = obj.scale.toFloat().coerceAtLeast(0.001f)
             val hw = obj.colliderW.toFloat() * s * 0.5f + radius
             val hd = obj.colliderD.toFloat() * s * 0.5f + radius
             if (abs(x - obj.posX.toFloat()) < hw && abs(z - obj.posZ.toFloat()) < hd) {
@@ -624,7 +704,7 @@ class OpenWorldRenderer(
         val py = if (isHeroInPlaytest) playerY else obj.posY.toFloat()
         val pz = if (isDrivingThis || isHeroInPlaytest) playerZ else obj.posZ.toFloat()
         val ry = if (isDrivingThis || isHeroInPlaytest) playerYawDeg else obj.rotY.toFloat()
-        val s = obj.scale.toFloat().coerceIn(0.1f, 20f)
+        val s = obj.scale.toFloat().coerceIn(0.001f, 100000f)
         val rgb = parseColorRgb(obj.colorHex)
 
         var tris = 0
@@ -632,6 +712,20 @@ class OpenWorldRenderer(
         val customMesh = if (!customPath.isNullOrBlank()) getOrLoadCustomObj(customPath) else null
 
         when {
+            obj.actsAsWater -> {
+                if (customMesh != null) {
+                    val waveY = sin(animTime * 2.2f + px * 0.1f) * 0.06f * s.coerceAtMost(4f)
+                    drawLitMesh(
+                        customMesh, px, py + waveY, pz, 0f, ry, 0f,
+                        s, s, s,
+                        0.06f, 0.68f, 0.94f, 0.68f, 1.0f, 0.22f
+                    )
+                    tris += customMesh.vertexCount / 3
+                } else {
+                    drawWater(obj, px, py, pz, ry, s, rgb, atm)
+                    tris += 36
+                }
+            }
             customMesh != null && !obj.vehicleConfirmed && obj.categoryEnum != ObjectCategory.CHARACTER -> {
                 drawCustomMesh(customMesh, px, py, pz, ry, s, rgb[0], rgb[1], rgb[2], 0.35f)
                 tris += customMesh.vertexCount / 3
@@ -725,6 +819,22 @@ class OpenWorldRenderer(
         if (preset == "road_cross") {
             drawLitBox(px, py + 0.10f, pz, 8.2f * s, 0.02f, 0.35f * s, ry, 0.90f, 0.92f, 0.95f, 1f, 0.1f, 0f)
         }
+    }
+
+    private fun drawWater(obj: SceneObject, px: Float, py: Float, pz: Float, ry: Float, s: Float, rgb: FloatArray, atm: Atmosphere) {
+        val w = obj.colliderW.toFloat() * s
+        val h = (obj.colliderH.toFloat() * s).coerceAtLeast(0.18f)
+        val d = obj.colliderD.toFloat() * s
+        val wave = sin(animTime * 2.4f + px * 0.15f + pz * 0.15f) * 0.045f
+        val r = (rgb[0] * 0.45f + 0.04f).coerceIn(0f, 0.35f)
+        val g = (rgb[1] * 0.72f + 0.16f).coerceIn(0.35f, 0.85f)
+        val b = (rgb[2] * 0.85f + 0.15f).coerceIn(0.65f, 1.0f)
+        // Translucent shimmering water body
+        drawLitBox(px, py + 0.02f + wave, pz, w, h, d, ry, r, g, b, 0.68f, 1.0f, 0.18f + atm.windowEmissive * 0.15f)
+        // Animated foam ripple bands
+        val rippleOffset = sin(animTime * 1.9f) * (d * 0.12f)
+        drawLitBox(px, py + h + 0.02f + wave, pz + rippleOffset, w * 0.82f, 0.03f, d * 0.08f, ry, 0.75f, 0.95f, 1.0f, 0.45f, 1.0f, 0.35f)
+        drawLitBox(px, py + h + 0.02f - wave, pz - rippleOffset, w * 0.68f, 0.03f, d * 0.06f, ry, 0.68f, 0.92f, 1.0f, 0.38f, 1.0f, 0.3f)
     }
 
     private fun drawVehicle(
@@ -875,6 +985,13 @@ class OpenWorldRenderer(
                 legSwing = sin(t * 7f) * 32f
                 armSwing = sin(t * 7f + 1.5f) * 65f
                 spinePitch += 10f
+            }
+            CharacterAnim.SWIM -> {
+                hipBob = sin(t * 3.8f) * 0.09f - 0.18f
+                spinePitch = 72f
+                legSwing = sin(t * 11f) * 28f
+                armSwing = sin(t * 5.8f) * 76f
+                headPitch = -32f
             }
             CharacterAnim.VICTORY -> {
                 hipBob = abs(sin(t * 6f)) * 0.15f

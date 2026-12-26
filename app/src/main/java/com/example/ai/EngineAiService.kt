@@ -157,7 +157,7 @@ class EngineAiService {
         return try {
             val promptText = """
                 You are an expert 3D character auto-rigging engine inside FAYSAL OWGE.
-                Analyze this 3D character model and return optimal normalized humanoid skeleton joint coordinates so all animations (Idle, Run, Walk Backward, Jump, Crouch/Sit, Look Up, Climb, Victory) fit seamlessly with zero clipping.
+                Analyze this 3D character model and return optimal normalized humanoid skeleton joint coordinates so all animations (Idle, Run, Walk Backward, Jump, Crouch/Sit, Look Up, Climb, Swim, Victory) fit seamlessly with zero clipping.
                 Model Name: $modelName
                 Bounding Box Dimensions (meters): width=${"%.2f".format(colliderW)}, height=${"%.2f".format(colliderH)}, depth=${"%.2f".format(colliderD)}
                 Ensure symmetric shoulders/hips, proper knee bend height (~25% of height), hip height (~48% of height), shoulder height (~72% of height), and head center (~88% of height).
