@@ -1,0 +1,96 @@
+{
+  "entities": {
+    "GameProject": {
+      "title": "GameProject",
+      "description": "An open-world no-code 3D game project created in FAYSAL OWGE.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Project title (1..60 chars)." },
+        "description": { "type": "string", "description": "Short world description." },
+        "skyPhase": { "type": "string", "enum": ["DAY", "AFTERNOON", "NIGHT"] },
+        "autoCycle": { "type": "boolean" },
+        "cycleSpeed": { "type": "number" },
+        "customSkyDayUri": { "type": "string" },
+        "customSkyAfternoonUri": { "type": "string" },
+        "customSkyNightUri": { "type": "string" },
+        "renderQuality": { "type": "string", "enum": ["BALANCED", "HIGH", "ULTRA"] },
+        "chunkLoadRadius": { "type": "integer" },
+        "showColliders": { "type": "boolean" },
+        "showCullingMap": { "type": "boolean" },
+        "objectCount": { "type": "integer" },
+        "missionCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "name", "skyPhase", "autoCycle", "cycleSpeed", "renderQuality", "chunkLoadRadius", "showColliders", "showCullingMap", "objectCount", "missionCount", "createdAt", "updatedAt"]
+    },
+    "SceneObject": {
+      "title": "SceneObject",
+      "description": "A placed 3D entity (building, road, prop, character, or vehicle) in an open-world project.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string", "enum": ["BUILDING", "ROAD", "PROP", "CHARACTER", "VEHICLE", "RAMP", "TREE"] },
+        "meshPreset": { "type": "string" },
+        "customObjPath": { "type": "string" },
+        "posX": { "type": "number" },
+        "posY": { "type": "number" },
+        "posZ": { "type": "number" },
+        "rotY": { "type": "number" },
+        "scale": { "type": "number" },
+        "colorHex": { "type": "string" },
+        "colliderEnabled": { "type": "boolean" },
+        "colliderW": { "type": "number" },
+        "colliderH": { "type": "number" },
+        "colliderD": { "type": "number" },
+        "vehicleConfirmed": { "type": "boolean" },
+        "aiRigReady": { "type": "boolean" },
+        "aiCarReady": { "type": "boolean" },
+        "aiRigConfig": { "type": "object" },
+        "aiVehicleConfig": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "name", "category", "meshPreset", "posX", "posY", "posZ", "rotY", "scale", "colorHex", "colliderEnabled", "colliderW", "colliderH", "colliderD", "vehicleConfirmed", "aiRigReady", "aiCarReady", "createdAt", "updatedAt"]
+    },
+    "GameMission": {
+      "title": "GameMission",
+      "description": "A no-code open-world mission preset with waypoints and screen messages.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "title": { "type": "string" },
+        "presetType": { "type": "string", "enum": ["RACE", "CHECKPOINT", "DELIVERY", "TRIGGER"] },
+        "startX": { "type": "number" },
+        "startZ": { "type": "number" },
+        "startMessage": { "type": "string" },
+        "finishMessage": { "type": "string" },
+        "waypoints": { "type": "array" },
+        "rewardPoints": { "type": "integer" },
+        "timeLimitSec": { "type": "integer" },
+        "autoTrigger": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "title", "presetType", "startX", "startZ", "startMessage", "finishMessage", "waypoints", "rewardPoints", "timeLimitSec", "autoTrigger", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/GameProject" },
+      "description": "User-owned FAYSAL OWGE game engine projects."
+    },
+    "/users/{userId}/projects/{projectId}/objects/{objectId}": {
+      "schema": { "$ref": "#/entities/SceneObject" },
+      "description": "3D world objects placed inside a project."
+    },
+    "/users/{userId}/projects/{projectId}/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/GameMission" },
+      "description": "No-code mission presets configured inside a project."
+    }
+  }
+}

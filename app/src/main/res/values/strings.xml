@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">FAYSAL OWGE</string>
+    <string name="engine_subtitle">No-Code Mobile 3D Open World Game Engine</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="create_project">Create Project</string>
+    <string name="project_name_hint">Open World Project Name</string>
+    <string name="playtest_mode">Play</string>
+    <string name="editor_mode">Edit</string>
+    <string name="ai_rig_button">AI Feature\nAuto-Rig</string>
+    <string name="ai_car_button">AI Enhance\nCar Setup</string>
+    <string name="is_this_a_car_title">Is this a car?</string>
+    <string name="is_this_a_car_body">Do you want to mark this 3D model as a drivable vehicle and enable AI wheel &amp; physics enhancement?</string>
+    <string name="import_3d_model">Import 3D Model (.obj / .glb)</string>
+    <string name="upload_sky_image">Upload Skybox Image</string>
+    <string name="action_ok">OK</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_sign_out">Sign Out</string>
+</resources>

@@ -1,0 +1,216 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidRigConfig(data) {
+      return !('aiRigConfig' in data) || (
+        data.aiRigConfig is map &&
+        data.aiRigConfig.size() <= 16
+      );
+    }
+
+    function isValidVehicleConfig(data) {
+      return !('aiVehicleConfig' in data) || (
+        data.aiVehicleConfig is map &&
+        data.aiVehicleConfig.size() <= 24
+      );
+    }
+
+    function isValidProject(data, userId) {
+      return data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        data.skyPhase in ['DAY', 'AFTERNOON', 'NIGHT'] &&
+        data.autoCycle is bool &&
+        data.cycleSpeed is number && data.cycleSpeed >= 0.1 && data.cycleSpeed <= 10.0 &&
+        isOptBoundedString(data, 'customSkyDayUri', 500) &&
+        isOptBoundedString(data, 'customSkyAfternoonUri', 500) &&
+        isOptBoundedString(data, 'customSkyNightUri', 500) &&
+        data.renderQuality in ['BALANCED', 'HIGH', 'ULTRA'] &&
+        data.chunkLoadRadius is int && data.chunkLoadRadius >= 1 && data.chunkLoadRadius <= 3 &&
+        data.showColliders is bool &&
+        data.showCullingMap is bool &&
+        data.objectCount is int && data.objectCount >= 0 && data.objectCount <= 500 &&
+        data.missionCount is int && data.missionCount >= 0 && data.missionCount <= 100 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSceneObject(data, userId, projectId) {
+      return data.userId == userId &&
+        data.projectId == projectId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.category in ['BUILDING', 'ROAD', 'PROP', 'CHARACTER', 'VEHICLE', 'RAMP', 'TREE'] &&
+        data.meshPreset is string && data.meshPreset.size() >= 1 && data.meshPreset.size() <= 60 &&
+        isOptBoundedString(data, 'customObjPath', 500) &&
+        data.posX is number && data.posX >= -500 && data.posX <= 500 &&
+        data.posY is number && data.posY >= -100 && data.posY <= 500 &&
+        data.posZ is number && data.posZ >= -500 && data.posZ <= 500 &&
+        data.rotY is number && data.rotY >= -360 && data.rotY <= 360 &&
+        data.scale is number && data.scale >= 0.1 && data.scale <= 20.0 &&
+        data.colorHex is string && data.colorHex.size() >= 4 && data.colorHex.size() <= 9 &&
+        data.colliderEnabled is bool &&
+        data.colliderW is number && data.colliderW >= 0.1 && data.colliderW <= 100.0 &&
+        data.colliderH is number && data.colliderH >= 0.1 && data.colliderH <= 100.0 &&
+        data.colliderD is number && data.colliderD >= 0.1 && data.colliderD <= 100.0 &&
+        data.vehicleConfirmed is bool &&
+        data.aiRigReady is bool &&
+        data.aiCarReady is bool &&
+        isValidRigConfig(data) &&
+        isValidVehicleConfig(data) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMission(data, userId, projectId) {
+      return data.userId == userId &&
+        data.projectId == projectId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+        data.presetType in ['RACE', 'CHECKPOINT', 'DELIVERY', 'TRIGGER'] &&
+        data.startX is number && data.startX >= -500 && data.startX <= 500 &&
+        data.startZ is number && data.startZ >= -500 && data.startZ <= 500 &&
+        data.startMessage is string && data.startMessage.size() <= 200 &&
+        data.finishMessage is string && data.finishMessage.size() <= 200 &&
+        data.waypoints is list && data.waypoints.size() <= 12 &&
+        (data.waypoints.size() == 0 || data.waypoints[0] is map) &&
+        data.rewardPoints is int && data.rewardPoints >= 0 && data.rewardPoints <= 100000 &&
+        data.timeLimitSec is int && data.timeLimitSec >= 0 && data.timeLimitSec <= 3600 &&
+        data.autoTrigger is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isOwner(userId) && isValidId(projectId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(projectId) &&
+        isValidProject(incoming(), userId) &&
+        incoming().keys().hasAll([
+          'userId', 'name', 'skyPhase', 'autoCycle', 'cycleSpeed',
+          'renderQuality', 'chunkLoadRadius', 'showColliders', 'showCullingMap',
+          'objectCount', 'missionCount', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed',
+          'customSkyDayUri', 'customSkyAfternoonUri', 'customSkyNightUri',
+          'renderQuality', 'chunkLoadRadius', 'showColliders', 'showCullingMap',
+          'objectCount', 'missionCount', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isOwner(userId) &&
+        isValidId(projectId) &&
+        isValidProject(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'description', 'skyPhase', 'autoCycle', 'cycleSpeed',
+          'customSkyDayUri', 'customSkyAfternoonUri', 'customSkyNightUri',
+          'renderQuality', 'chunkLoadRadius', 'showColliders', 'showCullingMap',
+          'objectCount', 'missionCount', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(projectId);
+
+      match /objects/{objectId} {
+        allow get: if isOwner(userId) && isValidId(projectId) && isValidId(objectId);
+        allow list: if isOwner(userId) && isValidId(projectId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) && isValidId(objectId) &&
+          isValidSceneObject(incoming(), userId, projectId) &&
+          incoming().keys().hasAll([
+            'userId', 'projectId', 'name', 'category', 'meshPreset',
+            'posX', 'posY', 'posZ', 'rotY', 'scale', 'colorHex',
+            'colliderEnabled', 'colliderW', 'colliderH', 'colliderD',
+            'vehicleConfirmed', 'aiRigReady', 'aiCarReady', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'projectId', 'name', 'category', 'meshPreset', 'customObjPath',
+            'posX', 'posY', 'posZ', 'rotY', 'scale', 'colorHex',
+            'colliderEnabled', 'colliderW', 'colliderH', 'colliderD',
+            'vehicleConfirmed', 'aiRigReady', 'aiCarReady',
+            'aiRigConfig', 'aiVehicleConfig', 'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwner(userId) &&
+          isValidId(projectId) && isValidId(objectId) &&
+          isValidSceneObject(incoming(), userId, projectId) &&
+          incoming().userId == existing().userId &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'meshPreset', 'customObjPath',
+            'posX', 'posY', 'posZ', 'rotY', 'scale', 'colorHex',
+            'colliderEnabled', 'colliderW', 'colliderH', 'colliderD',
+            'vehicleConfirmed', 'aiRigReady', 'aiCarReady',
+            'aiRigConfig', 'aiVehicleConfig', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(objectId);
+      }
+
+      match /missions/{missionId} {
+        allow get: if isOwner(userId) && isValidId(projectId) && isValidId(missionId);
+        allow list: if isOwner(userId) && isValidId(projectId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) && isValidId(missionId) &&
+          isValidMission(incoming(), userId, projectId) &&
+          incoming().keys().hasAll([
+            'userId', 'projectId', 'title', 'presetType', 'startX', 'startZ',
+            'startMessage', 'finishMessage', 'waypoints', 'rewardPoints',
+            'timeLimitSec', 'autoTrigger', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'projectId', 'title', 'presetType', 'startX', 'startZ',
+            'startMessage', 'finishMessage', 'waypoints', 'rewardPoints',
+            'timeLimitSec', 'autoTrigger', 'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwner(userId) &&
+          isValidId(projectId) && isValidId(missionId) &&
+          isValidMission(incoming(), userId, projectId) &&
+          incoming().userId == existing().userId &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'presetType', 'startX', 'startZ',
+            'startMessage', 'finishMessage', 'waypoints', 'rewardPoints',
+            'timeLimitSec', 'autoTrigger', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(missionId);
+      }
+    }
+  }
+}

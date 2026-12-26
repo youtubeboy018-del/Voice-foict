@@ -1,0 +1,6 @@
+{
+  "name": "FAYSAL OWGE",
+  "description": "No-code mobile 3D open-world game engine with chunk streaming, frustum culling, AI auto-rigging, AI vehicle wheel/physics setup, missions, and custom day-night skyboxes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
